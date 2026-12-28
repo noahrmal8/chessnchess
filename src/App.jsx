@@ -1,23 +1,56 @@
-import { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Chess } from 'chess.js';
 import { Chessboard } from 'react-chessboard';
 import { createClient } from '@supabase/supabase-js';
-import { BOT_RATINGS, getBestBotMove, calculateNewElo } from './chessAI';
+import { BOTS, BOARD_THEMES, getBestBotMove, calculateNewElo, analyzeGameHistory } from './chessAI';
+import Sidebar from './Sidebar';
 
-const SUPABASE_URL = 'https://jclrfvpayjtpgoklurhh.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_u0LA_iIOtzJy1UayaHc2og_FoOYnSWj';
-const supabase = SUPABASE_URL.startsWith('http') ? createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+// PASTE YOUR SUPABASE URL AND ANON KEY BELOW:
+const SUPABASE_URL = 'https://supabase.co';
+const SUPABASE_KEY = 'PASTE_YOUR_ANON_PUBLIC_KEY_HERE';
+const supabase = !SUPABASE_KEY.startsWith('PASTE_') ? createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+
+const TIME_CONTROLS = [
+  { id: '1+0', label: '1 min (Bullet)', base: 60, inc: 0 },
+  { id: '3+2', label: '3 | 2 (Blitz)', base: 180, inc: 2 },
+  { id: '5+0', label: '5 min (Blitz)', base: 300, inc: 0 },
+  { id: '10+0', label: '10 min (Rapid)', base: 600, inc: 0 },
+  { id: 'unlimited', label: 'Unlimited', base: 0, inc: 0 },
+];
+
+const el = React.createElement;
 
 export default function App() {
-  const [game, setGame] = useState(new Chess());
+  const [game, setGame] = useState(() => new Chess());
   const [mode, setMode] = useState('bot');
-  const [botLevel, setBotLevel] = useState('medium');
+  const [botId, setBotId] = useState('club');
   const [roomId, setRoomId] = useState('');
   const [playerColor, setPlayerColor] = useState('w');
   const [statusMsg, setStatusMsg] = useState('');
+
   const [elo, setElo] = useState(() => Number(localStorage.getItem('chessnchess_elo')) || 1200);
   const [eloChange, setEloChange] = useState(null);
-  const [gameRated, setGameRated] = useState(false);
+  const [gameOverReason, setGameOverReason] = useState('');
+
+  const [timeControlId, setTimeControlId] = useState('10+0');
+  const [whiteTime, setWhiteTime] = useState(600);
+  const [blackTime, setBlackTime] = useState(600);
+
+  const [premove, setPremove] = useState(null);
+  const [selectedSq, setSelectedSq] = useState(null);
+
+  const [showSettings, setShowSettings] = useState(false);
+  const [boardTheme, setBoardTheme] = useState('green');
+  const [pieceStyle, setPieceStyle] = useState('neo');
+  const [showHints, setShowHints] = useState(true);
+  const [flipped, setFlipped] = useState(false);
+
+  const [reviewData, setReviewData] = useState(null);
+  const [reviewIndex, setReviewIndex] = useState(0);
+
+  const gameRef = useRef(game);
+  gameRef.current = game;
+  const isGameEnded = game.isGameOver() || Boolean(gameOverReason);
 
   useEffect(() => {
     const roomParam = new URLSearchParams(window.location.search).get('room');
@@ -27,59 +60,167 @@ export default function App() {
   useEffect(() => {
     if (mode !== 'online' || !roomId || !supabase) return;
     const channel = supabase
-      .channel(`room-${roomId}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'games', filter: `id=eq.${roomId}` }, (p) => {
-        setGame(new Chess(p.new.fen));
+      .channel('room-' + roomId)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'games', filter: 'id=eq.' + roomId }, (p) => {
+        const synced = new Chess();
+        if (p.new.pgn) synced.loadPgn(p.new.pgn);
+        else synced.load(p.new.fen);
+        setGame(synced);
       })
       .subscribe();
     return () => supabase.removeChannel(channel);
   }, [mode, roomId]);
 
   useEffect(() => {
-    if (mode === 'bot' && game.turn() === 'b' && !game.isGameOver()) {
-      const timer = setTimeout(() => {
-        const copy = new Chess(game.fen());
-        const move = getBestBotMove(copy, botLevel);
-        if (move) {
-          copy.move(move);
-          setGame(copy);
-        }
-      }, 300);
-      return () => clearTimeout(timer);
-    }
-  }, [game, mode, botLevel]);
+    if (timeControlId === 'unlimited' || isGameEnded || game.history().length === 0) return;
+    const interval = setInterval(() => {
+      if (gameRef.current.turn() === 'w') {
+        setWhiteTime((t) => {
+          if (t <= 1) { finishGame('b', 'White ran out of time!'); return 0; }
+          return t - 1;
+        });
+      } else {
+        setBlackTime((t) => {
+          if (t <= 1) { finishGame('w', 'Black ran out of time!'); return 0; }
+          return t - 1;
+        });
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [timeControlId, isGameEnded, game]);
 
   useEffect(() => {
-    if (!game.isGameOver() || gameRated || mode === 'local') return;
-    let score = 0.5;
-    if (game.isCheckmate()) {
-      const winner = game.turn() === 'w' ? 'b' : 'w';
-      score = winner === (mode === 'bot' ? 'w' : playerColor) ? 1 : 0;
+    if (!premove || isGameEnded) return;
+    const myTurn = mode === 'bot' ? 'w' : mode === 'online' ? playerColor : null;
+    if (myTurn && game.turn() === myTurn) {
+      const queued = premove;
+      setPremove(null);
+      attemptMove(queued.from, queued.to);
     }
-    const updatedElo = calculateNewElo(elo, mode === 'bot' ? BOT_RATINGS[botLevel] : 1200, score);
-    setEloChange(updatedElo - elo);
-    setElo(updatedElo);
-    setGameRated(true);
-    localStorage.setItem('chessnchess_elo', updatedElo);
-  }, [game, gameRated, mode, botLevel, playerColor, elo]);
+  }, [game, premove, mode, playerColor, isGameEnded]);
+
+  useEffect(() => {
+    if (mode === 'bot' && game.turn() === 'b' && !isGameEnded) {
+      const timer = setTimeout(() => {
+        const copy = new Chess();
+        if (game.pgn()) copy.loadPgn(game.pgn());
+        const move = getBestBotMove(copy, botId);
+        if (move) {
+          copy.move(move);
+          const tc = TIME_CONTROLS.find((t) => t.id === timeControlId);
+          if (tc && tc.inc > 0) setBlackTime((t) => t + tc.inc);
+          setGame(copy);
+          if (copy.isGameOver()) handleNaturalGameOver(copy);
+        }
+      }, 320);
+      return () => clearTimeout(timer);
+    }
+  }, [game, mode, botId, isGameEnded, timeControlId]);
+
+  function handleNaturalGameOver(currentChess) {
+    if (currentChess.isCheckmate()) {
+      const winner = currentChess.turn() === 'w' ? 'b' : 'w';
+      finishGame(winner, 'Checkmate! ' + (winner === 'w' ? 'White' : 'Black') + ' wins.');
+    } else {
+      finishGame('draw', 'Game ended in a draw.');
+    }
+  }
+
+  function finishGame(winner, reasonText) {
+    if (gameOverReason) return;
+    setGameOverReason(reasonText);
+    setPremove(null);
+    if (mode === 'local') return;
+    const mySide = mode === 'bot' ? 'w' : playerColor;
+    const score = winner === 'draw' ? 0.5 : winner === mySide ? 1 : 0;
+    const botObj = BOTS.find((b) => b.id === botId);
+    const oppElo = mode === 'bot' && botObj ? botObj.elo : 1200;
+    const updated = calculateNewElo(elo, oppElo, score);
+    setEloChange(updated - elo);
+    setElo(updated);
+    localStorage.setItem('chessnchess_elo', updated);
+  }
+
+  async function attemptMove(sourceSquare, targetSquare) {
+    if (isGameEnded) return false;
+    try {
+      const copy = new Chess();
+      if (game.pgn()) copy.loadPgn(game.pgn());
+      const movingSide = copy.turn();
+      const move = copy.move({ from: sourceSquare, to: targetSquare, promotion: 'q' });
+      if (!move) return false;
+      const tc = TIME_CONTROLS.find((t) => t.id === timeControlId);
+      if (tc && tc.inc > 0) {
+        if (movingSide === 'w') setWhiteTime((t) => t + tc.inc);
+        else setBlackTime((t) => t + tc.inc);
+      }
+      setGame(copy);
+      setSelectedSq(null);
+      if (copy.isGameOver()) handleNaturalGameOver(copy);
+      if (mode === 'online' && roomId && supabase) {
+        await supabase.from('games').update({ fen: copy.fen(), turn: copy.turn() }).eq('id', roomId);
+      }
+      return true;
+    } catch { return false; }
+  }
+
+  function onDrop({ sourceSquare, targetSquare }) {
+    if (!targetSquare || sourceSquare === targetSquare || isGameEnded || reviewData) return false;
+    const myTurn = mode === 'bot' ? 'w' : mode === 'online' ? playerColor : game.turn();
+    if (mode !== 'local' && game.turn() !== myTurn) {
+      setPremove({ from: sourceSquare, to: targetSquare });
+      return false;
+    }
+    setPremove(null);
+    attemptMove(sourceSquare, targetSquare);
+    return true;
+  }
+
+  function onSquareClick({ square }) {
+    if (isGameEnded || reviewData) return;
+    if (premove) { setPremove(null); return; }
+    const myTurn = mode === 'bot' ? 'w' : mode === 'online' ? playerColor : game.turn();
+    if (mode !== 'local' && game.turn() !== myTurn) return;
+    if (selectedSq) {
+      const moved = attemptMove(selectedSq, square);
+      if (moved) return;
+    }
+    const piece = game.get(square);
+    if (piece && piece.color === game.turn()) setSelectedSq(square);
+    else setSelectedSq(null);
+  }
+
+  function resetGame(newTcId = timeControlId) {
+    const fresh = new Chess();
+    const tc = TIME_CONTROLS.find((t) => t.id === newTcId) || TIME_CONTROLS[3];
+    setGame(fresh);
+    setGameOverReason('');
+    setEloChange(null);
+    setPremove(null);
+    setSelectedSq(null);
+    setReviewData(null);
+    setWhiteTime(tc.base);
+    setBlackTime(tc.base);
+    if (mode === 'online' && roomId && supabase) {
+      supabase.from('games').update({ fen: fresh.fen(), turn: 'w' }).eq('id', roomId);
+    }
+  }
 
   async function createOnlineRoom() {
-    if (!supabase) return alert('Add your Supabase URL and Key in App.jsx first!');
+    if (!supabase) return alert('Paste your Supabase Anon Public Key into src/App.jsx line 10 first!');
     const newId = Math.random().toString(36).substring(2, 8).toUpperCase();
     const fresh = new Chess();
     await supabase.from('games').insert([{ id: newId, fen: fresh.fen(), turn: 'w' }]);
     setRoomId(newId);
     setPlayerColor('w');
     setMode('online');
-    setGame(fresh);
-    setGameRated(false);
-    setEloChange(null);
-    navigator.clipboard?.writeText(`${window.location.origin}/?room=${newId}`);
-    setStatusMsg(`Room ${newId} created! Invite link copied.`);
+    resetGame();
+    navigator.clipboard?.writeText(window.location.origin + '/?room=' + newId);
+    setStatusMsg('Room ' + newId + ' created! Invite link copied.');
   }
 
   async function joinOnlineRoom(idToJoin, assignedColor = 'b') {
-    if (!supabase) return alert('Add your Supabase URL and Key in App.jsx first!');
+    if (!supabase) return;
     const cleanId = idToJoin.trim().toUpperCase();
     const { data } = await supabase.from('games').select('*').eq('id', cleanId).single();
     if (!data) return alert('Room not found!');
@@ -87,143 +228,120 @@ export default function App() {
     setPlayerColor(assignedColor);
     setMode('online');
     setGame(new Chess(data.fen));
-    setGameRated(false);
-    setEloChange(null);
-    setStatusMsg(`Joined Room ${cleanId} as ${assignedColor === 'w' ? 'White' : 'Black'}`);
+    setStatusMsg('Joined Room ' + cleanId + ' as ' + (assignedColor === 'w' ? 'White' : 'Black'));
   }
 
-  async function onDrop({ sourceSquare, targetSquare }) {
-    if (!targetSquare) return false;
-    if (mode === 'bot' && game.turn() !== 'w') return false;
-    if (mode === 'online' && game.turn() !== playerColor) return false;
-    try {
-      const copy = new Chess(game.fen());
-      if (!copy.move({ from: sourceSquare, to: targetSquare, promotion: 'q' })) return false;
-      setGame(copy);
-      if (mode === 'online' && roomId && supabase) {
-        await supabase.from('games').update({ fen: copy.fen(), turn: copy.turn() }).eq('id', roomId);
-      }
-      return true;
-    } catch {
-      return false;
-    }
+  function startGameReview() {
+    if (game.history().length === 0) return;
+    const report = analyzeGameHistory(game.pgn());
+    setReviewData(report);
+    setReviewIndex(report.length - 1);
   }
 
-  function resetGame() {
-    const fresh = new Chess();
-    setGame(fresh);
-    setGameRated(false);
-    setEloChange(null);
-    if (mode === 'online' && roomId && supabase) {
-      supabase.from('games').update({ fen: fresh.fen(), turn: 'w' }).eq('id', roomId);
-    }
+  function formatClock(secs) {
+    if (timeControlId === 'unlimited') return '∞';
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return m + ':' + (s < 10 ? '0' : '') + s;
   }
 
-  const copyLink = () => {
-    navigator.clipboard?.writeText(`${window.location.origin}/?room=${roomId}`);
-    setStatusMsg('Invite link copied!');
-  };
+  const customSquares = {};
+  if (premove) {
+    customSquares[premove.from] = { backgroundColor: 'rgba(224, 82, 82, 0.55)' };
+    customSquares[premove.to] = { backgroundColor: 'rgba(224, 82, 82, 0.55)' };
+  }
+  if (showHints && selectedSq && !reviewData) {
+    customSquares[selectedSq] = { backgroundColor: 'rgba(255, 255, 0, 0.35)' };
+    game.moves({ square: selectedSq, verbose: true }).forEach((m) => {
+      customSquares[m.to] = { background: 'radial-gradient(circle, rgba(0,0,0,.25) 25%, transparent 25%)' };
+    });
+  }
 
-  return (
-    <div style={styles.page}>
-      <header style={styles.header}>
-        <div style={styles.logo}>
-          ChessNChess <span style={styles.badge}>100% Free • No Paywalls</span>
-        </div>
-        <div style={styles.eloPill}>
-          Rating: <strong>{elo}</strong>
-          {eloChange !== null && (
-            <span style={{ color: eloChange >= 0 ? '#81b64c' : '#e05252', marginLeft: '6px' }}>
-              ({eloChange >= 0 ? `+${eloChange}` : eloChange})
-            </span>
-          )}
-        </div>
-      </header>
-
-      <main style={styles.main}>
-        <div style={styles.boardCard}>
-          <Chessboard
-            options={{
-              position: game.fen(),
-              onPieceDrop: onDrop,
-              boardOrientation: mode === 'online' && playerColor === 'b' ? 'black' : 'white',
-              darkSquareStyle: { backgroundColor: '#739552' },
-              lightSquareStyle: { backgroundColor: '#ebecd0' },
-            }}
-          />
-        </div>
-
-        <aside style={styles.sidebar}>
-          <h2 style={styles.sectionTitle}>Game Mode</h2>
-          <div style={styles.btnGroup}>
-            <div style={mode === 'bot' ? styles.activeBtn : styles.btn} onClick={() => { setMode('bot'); resetGame(); setStatusMsg(''); }}>
-              Play Bot
-            </div>
-            <div style={mode === 'local' ? styles.activeBtn : styles.btn} onClick={() => { setMode('local'); resetGame(); setStatusMsg(''); }}>
-              Pass &amp; Play
-            </div>
-            <div style={mode === 'online' ? styles.activeBtn : styles.btn} onClick={createOnlineRoom}>
-              Online 1v1
-            </div>
-          </div>
-
-          {mode === 'bot' && (
-            <div style={styles.panel}>
-              <label style={styles.label}>Bot Opponent:</label>
-              <select style={styles.select} value={botLevel} onChange={(e) => { setBotLevel(e.target.value); resetGame(); }}>
-                <option value="easy">Casual Bot (800 ELO)</option>
-                <option value="medium">Club Bot (1200 ELO)</option>
-                <option value="hard">Tactical Bot (1600 ELO)</option>
-              </select>
-            </div>
-          )}
-
-          {mode === 'online' && (
-            <div style={styles.panel}>
-              <div style={styles.label}>Room Code: <strong>{roomId}</strong> ({playerColor === 'w' ? 'White' : 'Black'})</div>
-              <div style={styles.secondaryBtn} onClick={copyLink}>Copy Invite Link</div>
-            </div>
-          )}
-
-          <div style={styles.statusBox}>
-            <div style={styles.turnText}>
-              {game.isCheckmate() ? 'Checkmate!' : game.isDraw() ? 'Draw!' : `${game.turn() === 'w' ? 'White' : 'Black'} to move`}
-            </div>
-            {statusMsg && <div style={styles.subText}>{statusMsg}</div>}
-          </div>
-
-          <div style={styles.historyBox}>
-            <div style={styles.label}>Move History</div>
-            <div style={styles.movesList}>{game.history().join(', ') || 'Make your first move...'}</div>
-          </div>
-
-          <div style={styles.resetBtn} onClick={resetGame}>New Game</div>
-        </aside>
-      </main>
-    </div>
-  );
+  const theme = BOARD_THEMES[boardTheme];const orientation = flipped ? 'black' : mode === 'online' && playerColor === 'b' ? 'black' : 'white';
+const activeFen = reviewData && reviewData[reviewIndex] ? reviewData[reviewIndex].fen : game.fen();
+const currentBot = BOTS.find((b) => b.id === botId) || BOTS[2];
+const topName = orientation === 'white' ? (mode === 'bot' ? currentBot.name + ' (' + currentBot.elo + ')' : 'Black') : 'You (White)';
+const bottomName = orientation === 'white' ? 'You (' + elo + ')' : (mode === 'bot' ? currentBot.name + ' (' + currentBot.elo + ')' : 'Black');
+return el('div', { style: styles.page },
+el('div', { style: styles.header },
+el('div', { style: styles.logo }, 'ChessNChess ', el('span', { style: styles.badge }, '100% Free • Unlimited Review')),
+el('div', { style: styles.headerRight },
+el('div', { style: styles.eloPill }, 'Rating: ', el('strong', null, elo),
+eloChange !== null && el('span', { style: { color: eloChange >= 0 ? '#81b64c' : '#e05252', marginLeft: '6px' } }, '(' + (eloChange >= 0 ? '+' + eloChange : eloChange) + ')')
+),
+el('div', { style: styles.iconBtn, onClick: () => setShowSettings(!showSettings) }, 'Settings')
+)
+),
+showSettings && el('div', { style: styles.settingsBar },
+el('div', { style: styles.settingItem }, el('span', null, 'Board:'),
+el('select', { style: styles.select, value: boardTheme, onChange: (e) => setBoardTheme(e.target.value) },
+Object.entries(BOARD_THEMES).map(([k, v]) => el('option', { key: k, value: k }, v.name))
+)
+),
+el('div', { style: styles.settingItem }, el('span', null, 'Pieces:'),
+el('select', { style: styles.select, value: pieceStyle, onChange: (e) => setPieceStyle(e.target.value) },
+el('option', { value: 'neo' }, 'Standard Neo'),
+el('option', { value: 'outline' }, 'High-Contrast Outline')
+)
+),
+el('label', { style: styles.settingItem },
+el('input', { type: 'checkbox', checked: showHints, onChange: (e) => setShowHints(e.target.checked) }), ' Move Hints'
+),
+el('div', { style: styles.smallBtn, onClick: () => setFlipped(!flipped) }, 'Flip Board')
+),
+el('div', { style: styles.main },
+el('div', { style: styles.boardColumn },
+el('div', { style: styles.playerBar }, el('span', null, topName), el('span', { style: styles.clock }, formatClock(orientation === 'white' ? blackTime : whiteTime))),
+el('div', { className: 'board-wrap', style: { ...styles.boardCard, filter: pieceStyle === 'outline' ? 'contrast(1.25) saturate(0.7)' : 'none' } },
+el(Chessboard, { options: { position: activeFen, onPieceDrop: onDrop, onSquareClick: onSquareClick, boardOrientation: orientation, darkSquareStyle: { backgroundColor: theme.dark }, lightSquareStyle: { backgroundColor: theme.light }, squareStyles: customSquares } })
+),
+el('div', { style: styles.playerBar }, el('span', null, bottomName), el('span', { style: styles.clock }, formatClock(orientation === 'white' ? whiteTime : blackTime)))
+),
+el(Sidebar, {
+mode, setMode, botId, setBotId, timeControlId, setTimeControlId, timeControls: TIME_CONTROLS,
+roomId, playerColor, createOnlineRoom, resetGame, gameOverReason, turn: game.turn(),
+premove, statusMsg, setStatusMsg, reviewData, setReviewData, reviewIndex, setReviewIndex,
+history: game.history(), isGameEnded, finishGame, startGameReview, styles
+})
+)
+);
 }
-
 const styles = {
-  page: { minHeight: '100vh', backgroundColor: '#161512', color: '#f1f1f1', fontFamily: 'system-ui, sans-serif', margin: 0 },
-  header: { padding: '16px 32px', backgroundColor: '#211f1c', borderBottom: '1px solid #333', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' },
-  logo: { fontSize: '22px', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '12px' },
-  badge: { fontSize: '12px', backgroundColor: '#629924', color: '#fff', padding: '4px 10px', borderRadius: '20px', fontWeight: '600' },
-  eloPill: { backgroundColor: '#2c2a27', padding: '8px 16px', borderRadius: '20px', fontSize: '15px', border: '1px solid #3e3b37' },
-  main: { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '32px', padding: '32px 16px', maxWidth: '1000px', margin: '0 auto' },
-  boardCard: { width: '480px', maxWidth: '92vw', borderRadius: '8px', overflow: 'hidden', boxShadow: '0 12px 30px rgba(0,0,0,0.5)' },
-  sidebar: { width: '320px', maxWidth: '92vw', backgroundColor: '#262421', padding: '24px', borderRadius: '12px', display: 'flex', flexDirection: 'column', gap: '16px', boxShadow: '0 8px 24px rgba(0,0,0,0.3)' },
-  sectionTitle: { margin: 0, fontSize: '16px', color: '#bababa', textTransform: 'uppercase', letterSpacing: '0.5px' },
-  btnGroup: { display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' },
-  btn: { padding: '10px 6px', backgroundColor: '#363431', color: '#ddd', borderRadius: '8px', cursor: 'pointer', fontWeight: '600', fontSize: '13px', textAlign: 'center', userSelect: 'none' },
-  activeBtn: { padding: '10px 6px', backgroundColor: '#629924', color: '#fff', borderRadius: '8px', cursor: 'pointer', fontWeight: '700', fontSize: '13px', textAlign: 'center', userSelect: 'none' },
-  panel: { backgroundColor: '#1e1c1a', padding: '12px', borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '8px' },
-  label: { fontSize: '13px', color: '#aaa' },select: { padding: '8px', borderRadius: '6px', backgroundColor: '#363431', color: '#fff', border: '1px solid #444' },
-secondaryBtn: { padding: '8px', backgroundColor: '#3692e7', color: '#fff', borderRadius: '6px', cursor: 'pointer', fontWeight: '600', textAlign: 'center', userSelect: 'none' },
-statusBox: { backgroundColor: '#1e1c1a', padding: '14px', borderRadius: '8px', textAlign: 'center' },
-turnText: { fontSize: '18px', fontWeight: '700' },
-subText: { fontSize: '12px', color: '#81b64c', marginTop: '6px' },
-historyBox: { backgroundColor: '#1e1c1a', padding: '12px', borderRadius: '8px', flex: 1, minHeight: '80px' },
-movesList: { fontSize: '13px', color: '#ccc', marginTop: '6px', lineHeight: '1.5', maxHeight: '110px', overflowY: 'auto' },
-resetBtn: { padding: '12px', backgroundColor: '#363431', color: '#fff', borderRadius: '8px', cursor: 'pointer', fontWeight: '700', fontSize: '15px', textAlign: 'center', userSelect: 'none' },
+page: { minHeight: '100vh', backgroundColor: '#161512', color: '#f1f1f1' },
+header: { padding: '14px 28px', backgroundColor: '#211f1c', borderBottom: '1px solid #333', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' },
+logo: { fontSize: '21px', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '10px' },
+badge: { fontSize: '11px', backgroundColor: '#629924', color: '#fff', padding: '3px 9px', borderRadius: '20px', fontWeight: '600' },
+headerRight: { display: 'flex', alignItems: 'center', gap: '12px' },
+eloPill: { backgroundColor: '#2c2a27', padding: '7px 14px', borderRadius: '20px', fontSize: '14px', border: '1px solid #3e3b37' },
+iconBtn: { backgroundColor: '#363431', padding: '7px 14px', borderRadius: '8px', cursor: 'pointer', fontSize: '14px', fontWeight: '600', userSelect: 'none' },
+settingsBar: { backgroundColor: '#262421', padding: '12px 28px', borderBottom: '1px solid #333', display: 'flex', flexWrap: 'wrap', gap: '20px', alignItems: 'center', justifyContent: 'center' },
+settingItem: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' },
+main: { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '28px', padding: '24px 16px', maxWidth: '1040px', margin: '0 auto' },
+boardColumn: { display: 'flex', flexDirection: 'column', gap: '8px', width: '480px', maxWidth: '94vw' },
+playerBar: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#262421', padding: '8px 14px', borderRadius: '6px', fontSize: '14px', fontWeight: '600' },
+clock: { backgroundColor: '#161512', padding: '4px 10px', borderRadius: '4px', fontFamily: 'monospace', fontSize: '16px', fontWeight: '700' },
+boardCard: { width: '100%', borderRadius: '6px', overflow: 'hidden', boxShadow: '0 10px 28px rgba(0,0,0,0.5)' },
+sidebar: { width: '330px', maxWidth: '94vw', backgroundColor: '#262421', padding: '20px', borderRadius: '12px', display: 'flex', flexDirection: 'column', gap: '14px' },
+btnGroup: { display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' },
+btn: { padding: '10px 6px', backgroundColor: '#363431', color: '#ddd', borderRadius: '8px', cursor: 'pointer', fontWeight: '600', fontSize: '13px', textAlign: 'center', userSelect: 'none' },
+activeBtn: { padding: '10px 6px', backgroundColor: '#629924', color: '#fff', borderRadius: '8px', cursor: 'pointer', fontWeight: '700', fontSize: '13px', textAlign: 'center', userSelect: 'none' },
+panel: { backgroundColor: '#1e1c1a', padding: '12px', borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '6px' },
+label: { fontSize: '12px', color: '#aaa' },
+botDesc: { fontSize: '12px', color: '#81b64c', fontStyle: 'italic' },
+select: { padding: '8px', borderRadius: '6px', backgroundColor: '#363431', color: '#fff', border: '1px solid #444' },
+secondaryBtn: { padding: '8px', backgroundColor: '#3692e7', color: '#fff', borderRadius: '6px', cursor: 'pointer', fontWeight: '600', textAlign: 'center', fontSize: '13px', userSelect: 'none' },
+statusBox: { backgroundColor: '#1e1c1a', padding: '12px', borderRadius: '8px', textAlign: 'center' },
+turnText: { fontSize: '16px', fontWeight: '700' },
+premoveTag: { fontSize: '12px', color: '#e05252', marginTop: '4px', fontWeight: '600' },
+subText: { fontSize: '12px', color: '#81b64c', marginTop: '4px' },
+historyBox: { backgroundColor: '#1e1c1a', padding: '12px', borderRadius: '8px', flex: 1, minHeight: '75px' },
+movesList: { fontSize: '13px', color: '#ccc', marginTop: '6px', lineHeight: '1.5', maxHeight: '100px', overflowY: 'auto' },
+reviewBox: { backgroundColor: '#1e1c1a', padding: '12px', borderRadius: '8px', border: '1px solid #3692e7', display: 'flex', flexDirection: 'column', gap: '8px' },
+reviewHeader: { display: 'flex', justifyContent: 'space-between', fontSize: '13px' },
+reviewNav: { display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' },
+smallBtn: { padding: '6px 10px', backgroundColor: '#363431', borderRadius: '6px', cursor: 'pointer', textAlign: 'center', fontSize: '12px', fontWeight: '600', userSelect: 'none' },
+actionRow: { display: 'flex', gap: '8px' },
+resignBtn: { flex: 1, padding: '11px', backgroundColor: '#8c3232', color: '#fff', borderRadius: '8px', cursor: 'pointer', fontWeight: '700', fontSize: '13px', textAlign: 'center', userSelect: 'none' },
+reviewBtn: { flex: 1, padding: '11px', backgroundColor: '#2d6da3', color: '#fff', borderRadius: '8px', cursor: 'pointer', fontWeight: '700', fontSize: '13px', textAlign: 'center', userSelect: 'none' },
+resetBtn: { flex: 1, padding: '11px', backgroundColor: '#363431', color: '#fff', borderRadius: '8px', cursor: 'pointer', fontWeight: '700', fontSize: '13px', textAlign: 'center', userSelect: 'none' },
 };
