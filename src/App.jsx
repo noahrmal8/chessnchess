@@ -6,8 +6,8 @@ import { BOTS, BOARD_THEMES, getBestBotMove, calculateNewElo, analyzeGameHistory
 import Sidebar from './Sidebar';
 
 // PASTE YOUR SUPABASE URL AND ANON KEY BELOW:
-const SUPABASE_URL = 'https://jclrfvpayjtpgoklurhh.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_u0LA_iIOtzJy1UayaHc2og_FoOYnSWj';
+const SUPABASE_URL = 'https://supabase.co';
+const SUPABASE_KEY = 'PASTE_YOUR_ANON_PUBLIC_KEY_HERE';
 const supabase = !SUPABASE_KEY.startsWith('PASTE_') ? createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 const TIME_CONTROLS = [
@@ -20,6 +20,15 @@ const TIME_CONTROLS = [
 
 const el = React.createElement;
 
+function getSafeInitialElo() {
+  const saved = Number(localStorage.getItem('chessnchess_elo'));
+  if (!Number.isFinite(saved) || saved < 100 || saved > 3500) {
+    localStorage.setItem('chessnchess_elo', '1200');
+    return 1200;
+  }
+  return Math.round(saved);
+}
+
 export default function App() {
   const [game, setGame] = useState(() => new Chess());
   const [mode, setMode] = useState('bot');
@@ -28,13 +37,14 @@ export default function App() {
   const [playerColor, setPlayerColor] = useState('w');
   const [statusMsg, setStatusMsg] = useState('');
 
-  const [elo, setElo] = useState(() => Number(localStorage.getItem('chessnchess_elo')) || 1200);
+  const [elo, setElo] = useState(getSafeInitialElo);
   const [eloChange, setEloChange] = useState(null);
   const [gameOverReason, setGameOverReason] = useState('');
 
   const [timeControlId, setTimeControlId] = useState('10+0');
   const [whiteTime, setWhiteTime] = useState(600);
   const [blackTime, setBlackTime] = useState(600);
+  const [clockRunning, setClockRunning] = useState(false);
 
   const [premove, setPremove] = useState(null);
   const [selectedSq, setSelectedSq] = useState(null);
@@ -53,41 +63,76 @@ export default function App() {
   const isGameEnded = game.isGameOver() || Boolean(gameOverReason);
 
   useEffect(() => {
-    const roomParam = new URLSearchParams(window.location.search).get('room');
+    const params = new URLSearchParams(window.location.search);
+    const roomParam = params.get('room');
+    const tcParam = params.get('tc');
+    if (tcParam && TIME_CONTROLS.some((t) => t.id === tcParam)) {
+      const tc = TIME_CONTROLS.find((t) => t.id === tcParam);
+      setTimeControlId(tc.id);
+      setWhiteTime(tc.base);
+      setBlackTime(tc.base);
+    }
     if (roomParam && supabase) joinOnlineRoom(roomParam, 'b');
   }, []);
 
+  // Online Realtime Sync (handles opponent moves, resets, AND checkmate/loss detection)
   useEffect(() => {
     if (mode !== 'online' || !roomId || !supabase) return;
     const channel = supabase
       .channel('room-' + roomId)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'games', filter: 'id=eq.' + roomId }, (p) => {
         const synced = new Chess();
-        if (p.new.pgn) synced.loadPgn(p.new.pgn);
-        else synced.load(p.new.fen);
+        synced.load(p.new.fen);
         setGame(synced);
+
+        // If board was reset to starting position
+        if (synced.fen() === new Chess().fen()) {
+          const tc = TIME_CONTROLS.find((t) => t.id === timeControlId) || TIME_CONTROLS[3];
+          setGameOverReason('');
+          setEloChange(null);
+          setWhiteTime(tc.base);
+          setBlackTime(tc.base);
+          setClockRunning(false);
+          return;
+        }
+
+        // Start clock as soon as a move happens online
+        setClockRunning(true);
+
+        // Add increment to whichever side just finished moving
+        const tc = TIME_CONTROLS.find((t) => t.id === timeControlId);
+        if (tc && tc.inc > 0) {
+          if (synced.turn() === 'b') setWhiteTime((t) => t + tc.inc);
+          else setBlackTime((t) => t + tc.inc);
+        }
+
+        // Trigger checkmate / draw / ELO update for the receiving player too!
+        if (synced.isGameOver()) {
+          handleNaturalGameOver(synced);
+        }
       })
       .subscribe();
     return () => supabase.removeChannel(channel);
-  }, [mode, roomId]);
+  }, [mode, roomId, timeControlId]);
 
+  // Countdown Clocks (works in Bot, Local, AND Online modes)
   useEffect(() => {
-    if (timeControlId === 'unlimited' || isGameEnded || game.history().length === 0) return;
+    if (timeControlId === 'unlimited' || isGameEnded || !clockRunning) return;
     const interval = setInterval(() => {
       if (gameRef.current.turn() === 'w') {
         setWhiteTime((t) => {
-          if (t <= 1) { finishGame('b', 'White ran out of time!'); return 0; }
+          if (t <= 1) { finishGame('b', 'White ran out of time! Black wins.'); return 0; }
           return t - 1;
         });
       } else {
         setBlackTime((t) => {
-          if (t <= 1) { finishGame('w', 'Black ran out of time!'); return 0; }
+          if (t <= 1) { finishGame('w', 'Black ran out of time! White wins.'); return 0; }
           return t - 1;
         });
       }
     }, 1000);
     return () => clearInterval(interval);
-  }, [timeControlId, isGameEnded, game]);
+  }, [timeControlId, isGameEnded, clockRunning]);
 
   useEffect(() => {
     if (!premove || isGameEnded) return;
@@ -104,6 +149,7 @@ export default function App() {
       const timer = setTimeout(() => {
         const copy = new Chess();
         if (game.pgn()) copy.loadPgn(game.pgn());
+        else copy.load(game.fen());
         const move = getBestBotMove(copy, botId);
         if (move) {
           copy.move(move);
@@ -120,7 +166,13 @@ export default function App() {
   function handleNaturalGameOver(currentChess) {
     if (currentChess.isCheckmate()) {
       const winner = currentChess.turn() === 'w' ? 'b' : 'w';
-      finishGame(winner, 'Checkmate! ' + (winner === 'w' ? 'White' : 'Black') + ' wins.');
+      const mySide = mode === 'bot' ? 'w' : playerColor;
+      const outcomeText = mode === 'local'
+        ? 'Checkmate! ' + (winner === 'w' ? 'White' : 'Black') + ' wins.'
+        : winner === mySide
+          ? 'Checkmate! You won!'
+          : 'Checkmate! You lost.';
+      finishGame(winner, outcomeText);
     } else {
       finishGame('draw', 'Game ended in a draw.');
     }
@@ -129,16 +181,22 @@ export default function App() {
   function finishGame(winner, reasonText) {
     if (gameOverReason) return;
     setGameOverReason(reasonText);
+    setClockRunning(false);
     setPremove(null);
     if (mode === 'local') return;
+
     const mySide = mode === 'bot' ? 'w' : playerColor;
     const score = winner === 'draw' ? 0.5 : winner === mySide ? 1 : 0;
-    const botObj = BOTS.find((b) => b.id === botId);
-    const oppElo = mode === 'bot' && botObj ? botObj.elo : 1200;
-    const updated = calculateNewElo(elo, oppElo, score);
-    setEloChange(updated - elo);
-    setElo(updated);
-    localStorage.setItem('chessnchess_elo', updated);
+    const botObj = BOTS.find((b) => b.id === botId) || BOTS[2];
+    const oppElo = mode === 'bot' ? Number(botObj.elo) : 1200;
+
+    const currentSafeElo = getSafeInitialElo();
+    const rawUpdated = calculateNewElo(currentSafeElo, oppElo, score);
+    const clampedElo = Math.max(100, Math.min(3500, Number.isFinite(rawUpdated) ? rawUpdated : currentSafeElo));
+
+    setEloChange(clampedElo - currentSafeElo);
+    setElo(clampedElo);
+    localStorage.setItem('chessnchess_elo', String(clampedElo));
   }
 
   async function attemptMove(sourceSquare, targetSquare) {
@@ -146,17 +204,22 @@ export default function App() {
     try {
       const copy = new Chess();
       if (game.pgn()) copy.loadPgn(game.pgn());
+      else copy.load(game.fen());
       const movingSide = copy.turn();
       const move = copy.move({ from: sourceSquare, to: targetSquare, promotion: 'q' });
       if (!move) return false;
+
+      setClockRunning(true);
       const tc = TIME_CONTROLS.find((t) => t.id === timeControlId);
       if (tc && tc.inc > 0) {
         if (movingSide === 'w') setWhiteTime((t) => t + tc.inc);
         else setBlackTime((t) => t + tc.inc);
       }
+
       setGame(copy);
       setSelectedSq(null);
       if (copy.isGameOver()) handleNaturalGameOver(copy);
+
       if (mode === 'online' && roomId && supabase) {
         await supabase.from('games').update({ fen: copy.fen(), turn: copy.turn() }).eq('id', roomId);
       }
@@ -201,63 +264,61 @@ export default function App() {
     setReviewData(null);
     setWhiteTime(tc.base);
     setBlackTime(tc.base);
-    if (mode === 'online' && roomId && supabase) {
-      supabase.from('games').update({ fen: fresh.fen(), turn: 'w' }).eq('id', roomId);
-    }
-  }
-
-  async function createOnlineRoom() {
-    if (!supabase) return alert('Paste your Supabase Anon Public Key into src/App.jsx line 10 first!');
-    const newId = Math.random().toString(36).substring(2, 8).toUpperCase();
-    const fresh = new Chess();
-    await supabase.from('games').insert([{ id: newId, fen: fresh.fen(), turn: 'w' }]);
-    setRoomId(newId);
-    setPlayerColor('w');
-    setMode('online');
-    resetGame();
-    navigator.clipboard?.writeText(window.location.origin + '/?room=' + newId);
-    setStatusMsg('Room ' + newId + ' created! Invite link copied.');
-  }
-
-  async function joinOnlineRoom(idToJoin, assignedColor = 'b') {
-    if (!supabase) return;
-    const cleanId = idToJoin.trim().toUpperCase();
-    const { data } = await supabase.from('games').select('*').eq('id', cleanId).single();
-    if (!data) return alert('Room not found!');
-    setRoomId(cleanId);
-    setPlayerColor(assignedColor);
-    setMode('online');
-    setGame(new Chess(data.fen));
-    setStatusMsg('Joined Room ' + cleanId + ' as ' + (assignedColor === 'w' ? 'White' : 'Black'));
-  }
-
-  function startGameReview() {
-    if (game.history().length === 0) return;
-    const report = analyzeGameHistory(game.pgn());
-    setReviewData(report);
-    setReviewIndex(report.length - 1);
-  }
-
-  function formatClock(secs) {
-    if (timeControlId === 'unlimited') return '∞';
-    const m = Math.floor(secs / 60);
-    const s = secs % 60;
-    return m + ':' + (s < 10 ? '0' : '') + s;
-  }
-
-  const customSquares = {};
-  if (premove) {
-    customSquares[premove.from] = { backgroundColor: 'rgba(224, 82, 82, 0.55)' };
-    customSquares[premove.to] = { backgroundColor: 'rgba(224, 82, 82, 0.55)' };
-  }
-  if (showHints && selectedSq && !reviewData) {
-    customSquares[selectedSq] = { backgroundColor: 'rgba(255, 255, 0, 0.35)' };
-    game.moves({ square: selectedSq, verbose: true }).forEach((m) => {
-      customSquares[m.to] = { background: 'radial-gradient(circle, rgba(0,0,0,.25) 25%, transparent 25%)' };
-    });
-  }
-
-  const theme = BOARD_THEMES[boardTheme];const orientation = flipped ? 'black' : mode === 'online' && playerColor === 'b' ? 'black' : 'white';
+    setClockRunning(false);
+    if (mode === 'online' && roomId && supabase) {supabase.from('games').update({ fen: fresh.fen(), turn: 'w' }).eq('id', roomId);
+}
+}
+async function createOnlineRoom() {
+if (!supabase) return alert('Paste your Supabase Anon Public Key into src/App.jsx line 10 first!');
+const newId = Math.random().toString(36).substring(2, 8).toUpperCase();
+const fresh = new Chess();
+await supabase.from('games').insert([{ id: newId, fen: fresh.fen(), turn: 'w' }]);
+setRoomId(newId);
+setPlayerColor('w');
+setMode('online');
+resetGame();
+const shareUrl = window.location.origin + '/?room=' + newId + '&tc=' + encodeURIComponent(timeControlId);
+navigator.clipboard?.writeText(shareUrl);
+setStatusMsg('Room ' + newId + ' created! Invite link copied.');
+}
+async function joinOnlineRoom(idToJoin, assignedColor = 'b') {
+if (!supabase) return;
+const cleanId = idToJoin.trim().toUpperCase();
+const { data } = await supabase.from('games').select('*').eq('id', cleanId).single();
+if (!data) return alert('Room not found!');
+setRoomId(cleanId);
+setPlayerColor(assignedColor);
+setMode('online');
+const loaded = new Chess(data.fen);
+setGame(loaded);
+if (data.fen !== new Chess().fen()) setClockRunning(true);
+setStatusMsg('Joined Room ' + cleanId + ' as ' + (assignedColor === 'w' ? 'White' : 'Black'));
+}
+function startGameReview() {
+if (game.history().length === 0) return;
+const report = analyzeGameHistory(game.pgn());
+setReviewData(report);
+setReviewIndex(report.length - 1);
+}
+function formatClock(secs) {
+if (timeControlId === 'unlimited') return '∞';
+const m = Math.floor(secs / 60);
+const s = secs % 60;
+return m + ':' + (s < 10 ? '0' : '') + s;
+}
+const customSquares = {};
+if (premove) {
+customSquares[premove.from] = { backgroundColor: 'rgba(224, 82, 82, 0.55)' };
+customSquares[premove.to] = { backgroundColor: 'rgba(224, 82, 82, 0.55)' };
+}
+if (showHints && selectedSq && !reviewData) {
+customSquares[selectedSq] = { backgroundColor: 'rgba(255, 255, 0, 0.35)' };
+game.moves({ square: selectedSq, verbose: true }).forEach((m) => {
+customSquares[m.to] = { background: 'radial-gradient(circle, rgba(0,0,0,.25) 25%, transparent 25%)' };
+});
+}
+const theme = BOARD_THEMES[boardTheme];
+const orientation = flipped ? 'black' : mode === 'online' && playerColor === 'b' ? 'black' : 'white';
 const activeFen = reviewData && reviewData[reviewIndex] ? reviewData[reviewIndex].fen : game.fen();
 const currentBot = BOTS.find((b) => b.id === botId) || BOTS[2];
 const topName = orientation === 'white' ? (mode === 'bot' ? currentBot.name + ' (' + currentBot.elo + ')' : 'Black') : 'You (White)';
