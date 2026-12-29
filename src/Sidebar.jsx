@@ -6,7 +6,9 @@ const el = React.createElement;
 export default function Sidebar(props) {
   const {
     mode, setMode, botId, setBotId, timeControlId, setTimeControlId,
-    timeControls, roomId, playerColor, createOnlineRoom, resetGame,
+    timeControls, roomId, playerColor, opponentName, searchingQueue,
+    queueCount, queueColor, setQueueColor,
+    findRandomMatch, cancelQueue, createOnlineRoom, resetGame,
     gameOverReason, turn, premove, statusMsg, setStatusMsg,
     reviewData, setReviewData, reviewIndex, setReviewIndex,
     history, isGameEnded, finishGame, startGameReview, styles
@@ -19,7 +21,7 @@ export default function Sidebar(props) {
     el('div', { style: styles.btnGroup },
       el('div', { style: mode === 'bot' ? styles.activeBtn : styles.btn, onClick: () => { setMode('bot'); resetGame(); setStatusMsg(''); } }, 'Play Bot'),
       el('div', { style: mode === 'local' ? styles.activeBtn : styles.btn, onClick: () => { setMode('local'); resetGame(); setStatusMsg(''); } }, 'Pass & Play'),
-      el('div', { style: mode === 'online' ? styles.activeBtn : styles.btn, onClick: createOnlineRoom }, 'Online 1v1')
+      el('div', { style: mode === 'online' ? styles.activeBtn : styles.btn, onClick: () => { setMode('online'); setStatusMsg(''); } }, 'Online')
     ),
 
     el('div', { style: styles.panel },
@@ -27,6 +29,7 @@ export default function Sidebar(props) {
       el('select', {
         style: styles.select,
         value: timeControlId,
+        disabled: searchingQueue,
         onChange: (e) => { setTimeControlId(e.target.value); resetGame(e.target.value); }
       }, timeControls.map((tc) => el('option', { key: tc.id, value: tc.id }, tc.label)))
     ),
@@ -42,14 +45,36 @@ export default function Sidebar(props) {
     ),
 
     mode === 'online' && el('div', { style: styles.panel },
-      el('div', { style: styles.label }, 'Room: ' + roomId + ' (' + (playerColor === 'w' ? 'White' : 'Black') + ')'),
-      el('div', {
-        style: styles.secondaryBtn,
-        onClick: () => {
-          navigator.clipboard?.writeText(window.location.origin + '/?room=' + roomId);
-          setStatusMsg('Invite link copied!');
-        }
-      }, 'Copy Invite Link')
+      el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+        el('span', { style: styles.label }, 'Queue Color:'),
+        el('span', { style: styles.queueBadge }, queueCount + ' in queue')
+      ),
+
+      el('div', { style: styles.btnGroup },
+        el('div', {
+          style: queueColor === 'w' ? styles.activeBtn : styles.btn,
+          onClick: () => !searchingQueue && setQueueColor('w')
+        }, 'White'),
+        el('div', {
+          style: queueColor === 'random' ? styles.activeBtn : styles.btn,
+          onClick: () => !searchingQueue && setQueueColor('random')
+        }, 'Random'),
+        el('div', {
+          style: queueColor === 'b' ? styles.activeBtn : styles.btn,
+          onClick: () => !searchingQueue && setQueueColor('b')
+        }, 'Black')
+      ),
+
+      searchingQueue
+        ? el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' } },
+            el('div', { style: styles.subText }, 'Queuing (' + timeControlId + ' • ' + queueColor.toUpperCase() + ')...'),
+            el('div', { style: styles.resignBtn, onClick: cancelQueue }, 'Leave Queue')
+          )
+        : el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' } },
+            el('div', { style: styles.activeBtn, onClick: findRandomMatch }, 'Queue Match'),
+            el('div', { style: styles.secondaryBtn, onClick: createOnlineRoom }, 'Friend Invite Link'),
+            roomId && el('div', { style: styles.label }, 'Room: ' + roomId + ' • vs ' + opponentName + ' (' + (playerColor === 'w' ? 'White' : 'Black') + ')')
+          )
     ),
 
     el('div', { style: styles.statusBox },
