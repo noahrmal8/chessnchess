@@ -3,21 +3,24 @@ import { Chess } from 'chess.js';
 const PIECE_VALUES = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000 };
 
 export const BOTS = [
-  { id: 'martin', name: 'Pawn Bot', elo: 400, depth: 0, randomness: 0.85, desc: 'Just learning how pieces move' },
-  { id: 'casual', name: 'Woodpusher', elo: 800, depth: 0, randomness: 0.45, desc: 'Spots obvious captures occasionally' },
-  { id: 'club', name: 'Club Player', elo: 1150, depth: 1, randomness: 0.15, desc: 'Solid basics and material focus' },
-  { id: 'tactical', name: 'Tactician', elo: 1450, depth: 1, randomness: 0.0, desc: 'Punishes hanging pieces' },
-  { id: 'master', name: 'Iron Knight', elo: 1750, depth: 2, randomness: 0.0, desc: 'Looks ahead and controls center' },
-  { id: 'boss', name: 'Grandmaster Bot', elo: 2000, depth: 2, randomness: 0.0, desc: 'Relentless tactical calculation' },
+  { id: 'martin', name: 'Pawn Bot', elo: 400, depth: 0, randomness: 0.7, desc: 'Makes occasional blunders while learning' },
+  { id: 'casual', name: 'Woodpusher', elo: 800, depth: 1, randomness: 0.35, desc: 'Develops pieces and grabs free material' },
+  { id: 'club', name: 'Club Player', elo: 1150, depth: 1, randomness: 0.1, desc: 'Controls the center and defends pieces' },
+  { id: 'tactical', name: 'Tactician', elo: 1450, depth: 2, randomness: 0.0, desc: 'Finds forks, pins, and punishes mistakes' },
+  { id: 'master', name: 'Iron Knight', elo: 1750, depth: 2, randomness: 0.0, desc: 'Strong positional play and deep calculation' },
+  { id: 'boss', name: 'Grandmaster Bot', elo: 2000, depth: 3, randomness: 0.0, desc: 'Sharp opening theory and relentless tactics' },
 ];
 
-export const BOARD_THEMES = {
-  green: { name: 'Tournament Green', dark: '#739552', light: '#ebecd0' },
-  wood: { name: 'Classic Wood', dark: '#b58863', light: '#f0d9b5' },
-  blue: { name: 'Ocean Blue', dark: '#4b7399', light: '#eae9d2' },
-  purple: { name: 'Midnight Purple', dark: '#7d4a8d', light: '#e8dff5' },
-  slate: { name: 'Dark Slate', dark: '#4f545c', light: '#99aab5' },
-};
+// Positional bonuses (encourages center control, knight/bishop development, and pawn advancement)
+const CENTER_BONUS = [,
+ ,
+ ,
+ ,
+ ,
+ ,
+ ,
+ ,
+];
 
 export function evaluateBoard(game) {
   if (game.isCheckmate()) return game.turn() === 'w' ? -99999 : 99999;
@@ -29,9 +32,10 @@ export function evaluateBoard(game) {
     for (let c = 0; c < 8; c++) {
       const sq = board[r][c];
       if (!sq) continue;
-      let val = PIECE_VALUES[sq.type] || 0;
-      // Small bonus for controlling center squares
-      if ((r === 3 || r === 4) && (c === 3 || c === 4)) val += 15;
+      let val = (PIECE_VALUES[sq.type] || 0) + CENTER_BONUS[r][c];
+      if (sq.type === 'p') {
+        val += sq.color === 'w' ? (6 - r) * 8 : (r - 1) * 8;
+      }
       total += sq.color === 'w' ? val : -val;
     }
   }
@@ -41,7 +45,9 @@ export function evaluateBoard(game) {
 function minimax(game, depth, alpha, beta, isMaximizing) {
   if (depth === 0 || game.isGameOver()) return evaluateBoard(game);
 
-  const moves = game.moves();
+  // Move ordering: check captures first so pruning is much faster and smarter
+  const moves = game.moves().sort((a, b) => (b.includes('x') ? 1 : 0) - (a.includes('x') ? 1 : 0));
+
   if (isMaximizing) {
     let maxEval = -Infinity;
     for (const move of moves) {
@@ -76,11 +82,14 @@ export function getBestBotMove(game, botId) {
     return moves[Math.floor(Math.random() * moves.length)];
   }
 
-  const shuffled = [...moves].sort(() => Math.random() - 0.5);
-  let bestMove = shuffled[0];
+  const ordered = [...moves]
+    .sort(() => Math.random() - 0.5)
+    .sort((a, b) => (b.includes('x') || b.includes('+') ? 1 : 0) - (a.includes('x') || a.includes('+') ? 1 : 0));
+
+  let bestMove = ordered[0];
   let bestValue = Infinity;
 
-  for (const move of shuffled) {
+  for (const move of ordered) {
     game.move(move);
     const val = minimax(game, bot.depth, -Infinity, Infinity, true);
     game.undo();
@@ -98,7 +107,6 @@ export function calculateNewElo(playerElo, opponentElo, score) {
   return Math.round(playerElo + k * (score - expected));
 }
 
-// Free Unlimited Game Review Analyzer
 export function analyzeGameHistory(pgn) {
   const replay = new Chess();
   const temp = new Chess();
@@ -116,19 +124,10 @@ export function analyzeGameHistory(pgn) {
 
     let label = 'Good';
     let color = '#81b64c';
-    if (swing <= -250) {
-      label = 'Blunder ??';
-      color = '#e05252';
-    } else if (swing <= -110) {
-      label = 'Mistake ?';
-      color = '#e6912c';
-    } else if (swing <= -50) {
-      label = 'Inaccuracy ?!';
-      color = '#f0c15c';
-    } else if (swing >= 120) {
-      label = 'Great Move !';
-      color = '#5c9ce6';
-    }
+    if (swing <= -250) { label = 'Blunder ??'; color = '#e05252'; }
+    else if (swing <= -110) { label = 'Mistake ?'; color = '#e6912c'; }
+    else if (swing <= -50) { label = 'Inaccuracy ?!'; color = '#f0c15c'; }
+    else if (swing >= 120) { label = 'Great Move !'; color = '#5c9ce6'; }
 
     report.push({
       moveNum: Math.floor(idx / 2) + 1,
