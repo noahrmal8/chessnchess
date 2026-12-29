@@ -11,6 +11,7 @@ export default function Sidebar(props) {
     findRandomMatch, cancelQueue, createOnlineRoom, resetGame,
     gameOverReason, turn, premove, statusMsg, setStatusMsg,
     reviewData, setReviewData, reviewIndex, setReviewIndex,
+    gameChat, chatInput, setChatInput, sendGameChat, myDisplayName,
     history, isGameEnded, finishGame, startGameReview, styles
   } = props;
 
@@ -49,31 +50,20 @@ export default function Sidebar(props) {
         el('span', { style: styles.label }, 'Queue Color:'),
         el('span', { style: styles.queueBadge }, queueCount + ' in queue')
       ),
-
       el('div', { style: styles.btnGroup },
-        el('div', {
-          style: queueColor === 'w' ? styles.activeBtn : styles.btn,
-          onClick: () => !searchingQueue && setQueueColor('w')
-        }, 'White'),
-        el('div', {
-          style: queueColor === 'random' ? styles.activeBtn : styles.btn,
-          onClick: () => !searchingQueue && setQueueColor('random')
-        }, 'Random'),
-        el('div', {
-          style: queueColor === 'b' ? styles.activeBtn : styles.btn,
-          onClick: () => !searchingQueue && setQueueColor('b')
-        }, 'Black')
+        el('div', { style: queueColor === 'w' ? styles.activeBtn : styles.btn, onClick: () => !searchingQueue && setQueueColor('w') }, 'White'),
+        el('div', { style: queueColor === 'random' ? styles.activeBtn : styles.btn, onClick: () => !searchingQueue && setQueueColor('random') }, 'Random'),
+        el('div', { style: queueColor === 'b' ? styles.activeBtn : styles.btn, onClick: () => !searchingQueue && setQueueColor('b') }, 'Black')
       ),
-
       searchingQueue
-        ? el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' } },
+        ? el('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' } },
             el('div', { style: styles.subText }, 'Queuing (' + timeControlId + ' • ' + queueColor.toUpperCase() + ')...'),
             el('div', { style: styles.resignBtn, onClick: cancelQueue }, 'Leave Queue')
           )
-        : el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' } },
+        : el('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' } },
             el('div', { style: styles.activeBtn, onClick: findRandomMatch }, 'Queue Match'),
             el('div', { style: styles.secondaryBtn, onClick: createOnlineRoom }, 'Friend Invite Link'),
-            roomId && el('div', { style: styles.label }, 'Room: ' + roomId + ' • vs ' + opponentName + ' (' + (playerColor === 'w' ? 'White' : 'Black') + ')')
+            roomId && el('div', { style: styles.label }, 'Room: ' + roomId + ' • vs ' + opponentName)
           )
     ),
 
@@ -100,6 +90,31 @@ export default function Sidebar(props) {
           el('div', { style: styles.label }, 'Moves (' + history.length + ')'),
           el('div', { style: styles.movesList }, history.join(', ') || 'Drag or click a piece to start...')
         ),
+
+    // Live Match Chat Box
+    mode === 'online' && roomId && el('div', { style: styles.panel },
+      el('div', { style: styles.label }, 'Match Chat:'),
+      el('div', { style: styles.chatScroll },
+        gameChat.length === 0
+          ? el('div', { style: styles.label }, 'Say hello to ' + opponentName + '!')
+          : gameChat.map((m) =>
+              el('div', { key: m.id, style: { fontSize: '12px', marginBottom: '4px' } },
+                el('strong', { style: { color: m.sender === myDisplayName ? '#81b64c' : '#5c9ce6' } }, m.sender + ': '),
+                m.text
+              )
+            )
+      ),
+      el('div', { style: { display: 'flex', gap: '4px' } },
+        el('input', {
+          style: { ...styles.input, flex: 1, padding: '6px 8px' },
+          placeholder: 'Type message...',
+          value: chatInput,
+          onChange: (e) => setChatInput(e.target.value),
+          onKeyDown: (e) => e.key === 'Enter' && sendGameChat()
+        }),
+        el('div', { style: styles.smallBlue, onClick: sendGameChat }, 'Send')
+      )
+    ),
 
     el('div', { style: styles.actionRow },
       !isGameEnded && history.length > 0 && el('div', {
