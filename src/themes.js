@@ -1,160 +1,104 @@
 import React from 'react';
-import { BOARD_THEMES, PIECE_THEMES, renderPiecePreview } from './themes';
 
 const el = React.createElement;
 
-export default function LeftPanel(props) {
-  const {
-    user, elo, authInputUser, setAuthInputUser, authInputPass, setAuthInputPass,
-    handleAuth, logout, friends, incomingRequests, outgoingRequests,
-    friendInput, setFriendInput, sendFriendRequest, respondToRequest,
-    activeDmFriend, setActiveDmFriend, dmMessages, dmInput, setDmInput, sendDm,
-    createOnlineRoom, boardTheme, setBoardTheme, pieceStyle, setPieceStyle,
-    showHints, setShowHints, flipped, setFlipped, styles
-  } = props;
+export const BOARD_THEMES = {
+  green: { name: 'Tournament Green', dark: '#739552', light: '#ebecd0' },
+  wood: { name: 'Classic Walnut', dark: '#b58863', light: '#f0d9b5' },
+  blue: { name: 'Ocean Ice', dark: '#4b7399', light: '#eae9d2' },
+  emerald: { name: 'Emerald Marble', dark: '#2e6f56', light: '#d8e8df' },
+  purple: { name: 'Midnight Royal', dark: '#7d4a8d', light: '#e8dff5' },
+  coral: { name: 'Sunset Coral', dark: '#c85a53', light: '#f6e8e5' },
+  obsidian: { name: 'Obsidian Gray', dark: '#4f545c', light: '#99aab5' },
+  sand: { name: 'Desert Sand', dark: '#a68966', light: '#ede0c8' },
+};
 
-  return el('div', { style: styles.leftSidebar },
-    // Brand & Rating Card
-    el('div', { style: styles.brandCard },
-      el('div', { style: styles.logo }, 'ChessNChess'),
-      el('div', { style: styles.badge }, '100% Free • No Paywalls'),
-      el('div', { style: styles.eloPill }, 'Your Rating: ', el('strong', null, elo))
-    ),
+export const PIECE_THEMES = {
+  neo: { name: 'Standard Neo', wFill: '#ffffff', wStroke: '#1a1a1a', bFill: '#222222', bStroke: '#000000' },
+  ivory: { name: 'Ivory & Ebony', wFill: '#fdf5e6', wStroke: '#3b2f2f', bFill: '#2b1d1d', bStroke: '#d4af37' },
+  royal: { name: 'Royal Gold & Crimson', wFill: '#ffd166', wStroke: '#4a2c00', bFill: '#9b1b30', bStroke: '#ffd166' },
+  cyber: { name: 'Neon Cyan & Violet', wFill: '#4cc9f0', wStroke: '#03045e', bFill: '#7209b7', bStroke: '#f72585' },
+  jade: { name: 'Jade & Obsidian', wFill: '#80ed99', wStroke: '#1b4332', bFill: '#1f2421', bStroke: '#52b788' },
+  sketch: { name: 'High-Contrast Outline', wFill: '#ffffff', wStroke: '#000000', bFill: '#4a4e69', bStroke: '#ffffff' },
+};
 
-    // Account Section
-    el('div', { style: styles.panel },
-      el('div', { style: styles.sectionHeader }, 'Account'),
-      !user
-        ? el('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
-            el('input', { style: styles.input, placeholder: 'Username', value: authInputUser, onChange: (e) => setAuthInputUser(e.target.value) }),
-            el('input', { style: styles.input, type: 'password', placeholder: 'Password', value: authInputPass, onChange: (e) => setAuthInputPass(e.target.value) }),
-            el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } },
-              el('div', { style: styles.activeBtn, onClick: () => handleAuth(false) }, 'Log In'),
-              el('div', { style: styles.secondaryBtn, onClick: () => handleAuth(true) }, 'Sign Up')
-            )
-          )
-        : el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-            el('span', { style: { fontSize: '13px' } }, 'Signed in: ', el('strong', null, user)),
-            el('div', { style: styles.smallBtn, onClick: logout }, 'Log Out')
-          )
-    ),
+const ALL_CODES = ['wP', 'wN', 'wB', 'wR', 'wQ', 'wK', 'bP', 'bN', 'bB', 'bR', 'bQ', 'bK'];
 
-    // Friends, Requests & Direct Messages Section
-    el('div', { style: styles.panel },
-      el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-        el('div', { style: styles.sectionHeader }, 'Friends & Inbox'),
-        incomingRequests.length > 0 && el('span', { style: styles.notifBadge }, incomingRequests.length + ' New')
-      ),
-      !user
-        ? el('div', { style: styles.label }, 'Sign in above to add friends and chat.')
-        : el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
-            el('div', { style: { display: 'flex', gap: '6px' } },
-              el('input', { style: { ...styles.input, flex: 1 }, placeholder: 'Add username...', value: friendInput, onChange: (e) => setFriendInput(e.target.value) }),
-              el('div', { style: styles.activeBtn, onClick: sendFriendRequest }, 'Add')
-            ),
+function renderVectorSvg(code, themeObj) {
+  const isWhite = code[0] === 'w';
+  const type = code[1];
+  const fill = isWhite ? themeObj.wFill : themeObj.bFill;
+  const stroke = isWhite ? themeObj.wStroke : themeObj.bStroke;
+  const accent = isWhite ? themeObj.wStroke : (themeObj.bStroke === '#000000' ? '#ffffff' : themeObj.bStroke);
 
-            // Incoming Friend Requests
-            incomingRequests.map((req) =>
-              el('div', { key: req.id, style: styles.notifRow },
-                el('span', null, el('strong', null, req.user_name), ' wants to be friends'),
-                el('div', { style: { display: 'flex', gap: '4px' } },
-                  el('div', { style: styles.smallGreen, onClick: () => respondToRequest(req.id, true) }, '✓'),
-                  el('div', { style: styles.smallRed, onClick: () => respondToRequest(req.id, false) }, '✕')
-                )
-              )
-            ),
+  const common = { fill, stroke, strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round' };
+  const shapes = [];
 
-            // Friends List with Chat & Challenge Buttons
-            friends.length === 0
-              ? el('div', { style: styles.label }, 'No friends yet.' + (outgoingRequests.length ? ' (Pending: ' + outgoingRequests.map((r) => r.friend_name).join(', ') + ')' : ''))
-              : friends.map((fName) =>
-                  el('div', { key: fName, style: styles.friendRow },
-                    el('span', { style: { fontWeight: '600', fontSize: '13px' } }, fName),
-                    el('div', { style: { display: 'flex', gap: '4px' } },
-                      el('div', {
-                        style: activeDmFriend === fName ? styles.smallGreen : styles.smallBtn,
-                        onClick: () => setActiveDmFriend(activeDmFriend === fName ? '' : fName)
-                      }, 'Chat'),
-                      el('div', { style: styles.smallBlue, onClick: createOnlineRoom }, 'Play')
-                    )
-                  )
-                ),
+  if (type === 'P') {
+    shapes.push(
+      el('circle', { key: 'h', cx: 22.5, cy: 13, r: 5.5, ...common }),
+      el('path', { key: 'b', d: 'M15 26 C15 21, 30 21, 30 26 L33 35 L12 35 Z', ...common }),
+      el('rect', { key: 'f', x: 10, y: 35, width: 25, height: 5, rx: 2, ...common })
+    );
+  } else if (type === 'R') {
+    shapes.push(
+      el('path', { key: 't', d: 'M11 10 L15 10 L15 14 L20 14 L20 10 L25 10 L25 14 L30 14 L30 10 L34 10 L34 18 L11 18 Z', ...common }),
+      el('path', { key: 'b', d: 'M14 18 L31 18 L33 35 L12 35 Z', ...common }),
+      el('rect', { key: 'f', x: 10, y: 35, width: 25, height: 5, rx: 2, ...common })
+    );
+  } else if (type === 'N') {
+    shapes.push(
+      el('path', { key: 'b', d: 'M14 35 C14 25, 13 15, 22 10 L26 7 L27 12 C32 14, 35 20, 33 25 C31 28, 26 26, 24 25 C24 29, 29 31, 31 35 Z', ...common }),
+      el('circle', { key: 'e', cx: 21, cy: 15, r: 1.5, fill: accent }),
+      el('rect', { key: 'f', x: 10, y: 35, width: 25, height: 5, rx: 2, ...common })
+    );
+  } else if (type === 'B') {
+    shapes.push(
+      el('circle', { key: 'tip', cx: 22.5, cy: 8, r: 2.5, ...common }),
+      el('path', { key: 'b', d: 'M22.5 11 C15 16, 14 25, 16 32 L29 32 C31 25, 30 16, 22.5 11 Z', ...common }),
+      el('path', { key: 's', d: 'M22.5 17 L22.5 25 M19 21 L26 21', stroke: accent, strokeWidth: 2, strokeLinecap: 'round' }),
+      el('rect', { key: 'f', x: 10, y: 35, width: 25, height: 5, rx: 2, ...common })
+    );
+  } else if (type === 'Q') {
+    shapes.push(
+      el('circle', { key: 'c1', cx: 9, cy: 14, r: 2.2, ...common }),
+      el('circle', { key: 'c2', cx: 16, cy: 10, r: 2.2, ...common }),
+      el('circle', { key: 'c3', cx: 22.5, cy: 8, r: 2.2, ...common }),
+      el('circle', { key: 'c4', cx: 29, cy: 10, r: 2.2, ...common }),
+      el('circle', { key: 'c5', cx: 36, cy: 14, r: 2.2, ...common }),
+      el('path', { key: 'b', d: 'M10 16 L15 27 L17 13 L22.5 26 L28 13 L30 27 L35 16 L32 35 L13 35 Z', ...common }),
+      el('rect', { key: 'f', x: 10, y: 35, width: 25, height: 5, rx: 2, ...common })
+    );
+  } else if (type === 'K') {
+    shapes.push(
+      el('path', { key: 'cr', d: 'M22.5 5 L22.5 12 M19 8.5 L26 8.5', stroke, strokeWidth: 2.8, strokeLinecap: 'round' }),
+      el('path', { key: 'b', d: 'M12 18 C12 12, 22.5 12, 22.5 19 C22.5 12, 33 12, 33 18 L31 35 L14 35 Z', ...common }),
+      el('rect', { key: 'f', x: 10, y: 35, width: 25, height: 5, rx: 2, ...common })
+    );
+  }
 
-            // Friend Direct Message Box
-            activeDmFriend && el('div', { style: styles.dmBox },
-              el('div', { style: styles.label }, 'Chat with ' + activeDmFriend + ':'),
-              el('div', { style: styles.chatScroll },
-                dmMessages.length === 0
-                  ? el('div', { style: styles.label }, 'No messages yet.')
-                  : dmMessages.map((m) =>
-                      el('div', { key: m.id, style: { fontSize: '12px', marginBottom: '4px' } },
-                        el('strong', { style: { color: m.sender === user ? '#81b64c' : '#5c9ce6' } }, m.sender + ': '),
-                        m.text
-                      )
-                    )
-              ),
-              el('div', { style: { display: 'flex', gap: '4px' } },
-                el('input', {
-                  style: { ...styles.input, flex: 1, padding: '5px 8px' },
-                  placeholder: 'Message...',
-                  value: dmInput,
-                  onChange: (e) => setDmInput(e.target.value),
-                  onKeyDown: (e) => e.key === 'Enter' && sendDm()
-                }),
-                el('div', { style: styles.smallBlue, onClick: sendDm }, 'Send')
-              )
-            )
-          )
-    ),
+  return el('svg', {
+    viewBox: '0 0 45 45',
+    style: { width: '92%', height: '92%', display: 'block', margin: '4%', filter: 'drop-shadow(0 2px 3px rgba(0,0,0,0.45))' }
+  }, shapes);
+}
 
-    // Board & Piece Visual Settings (with Live Previews!)
-    el('div', { style: styles.panel },
-      el('div', { style: styles.sectionHeader }, 'Board & Pieces'),
+export function getCustomPieces(styleId) {
+  if (styleId === 'neo') return undefined;
+  const themeObj = PIECE_THEMES[styleId] || PIECE_THEMES.ivory;
+  const pieces = {};
+  ALL_CODES.forEach((code) => {
+    pieces[code] = () => renderVectorSvg(code, themeObj);
+  });
+  return pieces;
+}
 
-      el('div', { style: styles.label }, 'Board Theme:'),
-      el('div', { style: styles.swatchGrid },
-        Object.entries(BOARD_THEMES).map(([k, v]) =>
-          el('div', {
-            key: k,
-            title: v.name,
-            onClick: () => setBoardTheme(k),
-            style: {
-              height: '26px', borderRadius: '5px', cursor: 'pointer', overflow: 'hidden', display: 'flex',
-              border: boardTheme === k ? '2px solid #81b64c' : '1px solid #444'
-            }
-          },
-            el('div', { style: { flex: 1, backgroundColor: v.light } }),
-            el('div', { style: { flex: 1, backgroundColor: v.dark } })
-          )
-        )
-      ),
-
-      el('div', { style: { ...styles.label, marginTop: '6px' } }, 'Piece Set (Click to Preview):'),
-      el('div', { style: { display: 'flex', flexDirection: 'column', gap: '5px' } },
-        Object.entries(PIECE_THEMES).map(([k, v]) =>
-          el('div', {
-            key: k,
-            onClick: () => setPieceStyle(k),
-            style: {
-              display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-              padding: '6px 10px', borderRadius: '6px', cursor: 'pointer',
-              backgroundColor: pieceStyle === k ? '#363431' : '#161512',
-              border: pieceStyle === k ? '1px solid #81b64c' : '1px solid #2c2a27'
-            }
-          },
-            el('span', { style: { fontSize: '12px', fontWeight: '600' } }, v.name),
-            renderPiecePreview(k)
-          )
-        )
-      ),
-
-      el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' } },
-        el('label', { style: { fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
-          el('input', { type: 'checkbox', checked: showHints, onChange: (e) => setShowHints(e.target.checked) }),
-          'Move Dots'
-        ),
-        el('div', { style: styles.smallBtn, onClick: () => setFlipped(!flipped) }, 'Flip Board')
-      )
-    )
+export function renderPiecePreview(styleId) {
+  if (styleId === 'neo') {
+    return el('div', { style: { display: 'flex', gap: '4px', fontSize: '22px', alignItems: 'center' } }, '♔ ♕ ♘ ♟');
+  }
+  const themeObj = PIECE_THEMES[styleId] || PIECE_THEMES.ivory;
+  return el('div', { style: { display: 'flex', gap: '2px', height: '32px' } },
+    ['wK', 'wQ', 'bN', 'bR'].map((c) => el('div', { key: c, style: { width: '32px', height: '32px' } }, renderVectorSvg(c, themeObj)))
   );
 }
