@@ -122,7 +122,7 @@ export default function LeftPanel(props) {
       ),
 
       el('div', { style: { ...styles.label, marginTop: '6px' } }, 'Piece Set (Click to Preview):'),
-      el('div', { style: { display: 'flex', flexDirection: 'column', gap: '5px' } },
+      el('div', { style: { display: 'flex', flexDirection: 'column', gap: '5px', maxHeight: '220px', overflowY: 'auto', paddingRight: '4px' } },
         Object.entries(PIECE_THEMES).map(([k, v]) =>
           el('div', {
             key: k,
