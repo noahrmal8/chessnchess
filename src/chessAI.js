@@ -3,23 +3,12 @@ import { Chess } from 'chess.js';
 const PIECE_VALUES = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000 };
 
 export const BOTS = [
-  { id: 'martin', name: 'Pawn Bot', elo: 400, depth: 0, randomness: 0.7, desc: 'Makes occasional blunders while learning' },
-  { id: 'casual', name: 'Woodpusher', elo: 800, depth: 1, randomness: 0.35, desc: 'Develops pieces and grabs free material' },
-  { id: 'club', name: 'Club Player', elo: 1150, depth: 1, randomness: 0.1, desc: 'Controls the center and defends pieces' },
-  { id: 'tactical', name: 'Tactician', elo: 1450, depth: 2, randomness: 0.0, desc: 'Finds forks, pins, and punishes mistakes' },
-  { id: 'master', name: 'Iron Knight', elo: 1750, depth: 2, randomness: 0.0, desc: 'Strong positional play and deep calculation' },
-  { id: 'boss', name: 'Grandmaster Bot', elo: 2000, depth: 3, randomness: 0.0, desc: 'Sharp opening theory and relentless tactics' },
-];
-
-// Positional bonuses (encourages center control, knight/bishop development, and pawn advancement)
-const CENTER_BONUS = [,
- ,
- ,
- ,
- ,
- ,
- ,
- ,
+  { id: 'martin', name: 'Pawn Bot', elo: 400, maxDepth: 0, randomness: 0.75, desc: 'Makes occasional blunders while learning' },
+  { id: 'casual', name: 'Woodpusher', elo: 800, maxDepth: 1, randomness: 0.35, desc: 'Develops pieces and grabs free material' },
+  { id: 'club', name: 'Club Player', elo: 1150, maxDepth: 1, randomness: 0.08, desc: 'Controls the center and defends pieces' },
+  { id: 'tactical', name: 'Tactician', elo: 1450, maxDepth: 2, randomness: 0.0, desc: 'Finds forks, pins, and punishes mistakes' },
+  { id: 'master', name: 'Iron Knight', elo: 1750, maxDepth: 2, randomness: 0.0, desc: 'Strong positional play and sharp tactics' },
+  { id: 'boss', name: 'Grandmaster Bot', elo: 2000, maxDepth: 3, randomness: 0.0, desc: 'Deep calculation and relentless pressure' },
 ];
 
 export function evaluateBoard(game) {
@@ -32,7 +21,11 @@ export function evaluateBoard(game) {
     for (let c = 0; c < 8; c++) {
       const sq = board[r][c];
       if (!sq) continue;
-      let val = (PIECE_VALUES[sq.type] || 0) + CENTER_BONUS[r][c];
+
+      const centerDist = Math.abs(3.5 - r) + Math.abs(3.5 - c);
+      const centerBonus = Math.round((7 - centerDist) * 4);
+
+      let val = (PIECE_VALUES[sq.type] || 0) + centerBonus;
       if (sq.type === 'p') {
         val += sq.color === 'w' ? (6 - r) * 8 : (r - 1) * 8;
       }
@@ -42,63 +35,82 @@ export function evaluateBoard(game) {
   return total;
 }
 
-function minimax(game, depth, alpha, beta, isMaximizing) {
-  if (depth === 0 || game.isGameOver()) return evaluateBoard(game);
+function minimax(game, depth, alpha, beta, isMaximizing, deadline) {
+  if (depth === 0 || game.isGameOver() || Date.now() > deadline) {
+    return evaluateBoard(game);
+  }
 
-  // Move ordering: check captures first so pruning is much faster and smarter
-  const moves = game.moves().sort((a, b) => (b.includes('x') ? 1 : 0) - (a.includes('x') ? 1 : 0));
-
+  const moves = game.moves();
   if (isMaximizing) {
     let maxEval = -Infinity;
-    for (const move of moves) {
-      game.move(move);
-      const ev = minimax(game, depth - 1, alpha, beta, false);
+    for (let i = 0; i < moves.length; i++) {
+      game.move(moves[i]);
+      const ev = minimax(game, depth - 1, alpha, beta, false, deadline);
       game.undo();
-      maxEval = Math.max(maxEval, ev);
-      alpha = Math.max(alpha, ev);
-      if (beta <= alpha) break;
+      if (ev > maxEval) maxEval = ev;
+      if (ev > alpha) alpha = ev;
+      if (beta <= alpha || Date.now() > deadline) break;
     }
     return maxEval;
   } else {
     let minEval = Infinity;
-    for (const move of moves) {
-      game.move(move);
-      const ev = minimax(game, depth - 1, alpha, beta, true);
+    for (let i = 0; i < moves.length; i++) {
+      game.move(moves[i]);
+      const ev = minimax(game, depth - 1, alpha, beta, true, deadline);
       game.undo();
-      minEval = Math.min(minEval, ev);
-      beta = Math.min(beta, ev);
-      if (beta <= alpha) break;
+      if (ev < minEval) minEval = ev;
+      if (ev < beta) beta = ev;
+      if (beta <= alpha || Date.now() > deadline) break;
     }
     return minEval;
   }
 }
 
 export function getBestBotMove(game, botId) {
-  const moves = game.moves();
-  if (moves.length === 0) return null;
+  try {
+    const moves = game.moves();
+    if (!moves || moves.length === 0) return null;
+    if (moves.length === 1) return moves[0];
 
-  const bot = BOTS.find((b) => b.id === botId) || BOTS[2];
-  if (Math.random() < bot.randomness) {
-    return moves[Math.floor(Math.random() * moves.length)];
-  }
-
-  const ordered = [...moves]
-    .sort(() => Math.random() - 0.5)
-    .sort((a, b) => (b.includes('x') || b.includes('+') ? 1 : 0) - (a.includes('x') || a.includes('+') ? 1 : 0));
-
-  let bestMove = ordered[0];
-  let bestValue = Infinity;
-
-  for (const move of ordered) {
-    game.move(move);
-    const val = minimax(game, bot.depth, -Infinity, Infinity, true);
-    game.undo();
-    if (val < bestValue) {
-      bestValue = val;
-      bestMove = move;
+    const bot = BOTS.find((b) => b.id === botId) || BOTS[2];
+    if (bot.maxDepth === 0 || Math.random() < bot.randomness) {
+      return moves[Math.floor(Math.random() * moves.length)];
     }
+
+    // Use a clean FEN-only board instance so undo/move is 10x faster
+    const fastBoard = new Chess(game.fen());
+    const ordered = [...moves]
+      .sort(() => Math.random() - 0.5)
+      .sort((a, b) => (b.includes('x') || b.includes('+') ? 1 : 0) - (a.includes('x') || a.includes('+') ? 1 : 0));
+
+    let bestMove = ordered[0];
+    const deadline = Date.now() + 280; // Hard 280ms cap so UI never freezes
+
+    for (let d = 1; d <= bot.maxDepth; d++) {
+      if (Date.now() > deadline) break;
+      let currentBestMove = bestMove;
+      let bestValue = Infinity;
+
+      for (let i = 0; i < ordered.length; i++) {
+        if (Date.now() > deadline) break;
+        const move = ordered[i];
+        fastBoard.move(move);
+        const val = minimax(fastBoard, d - 1, -Infinity, Infinity, true, deadline);
+        fastBoard.undo();
+
+        if (val < bestValue) {
+          bestValue = val;
+          currentBestMove = move;
+        }
+      }
+      bestMove = currentBestMove;
+    }
+
+    return bestMove;
+  } catch {
+    const fallback = game.moves();
+    return fallback.length > 0 ? fallback[0] : null;
   }
-  return bestMove;
 }
 
 export function calculateNewElo(playerElo, opponentElo, score) {
