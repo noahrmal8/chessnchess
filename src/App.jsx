@@ -7,8 +7,8 @@ import { BOARD_THEMES, PIECE_STYLES, getCustomPieces } from './themes';
 import Sidebar from './Sidebar';
 
 // PASTE YOUR SUPABASE URL AND ANON KEY BELOW:
-const SUPABASE_URL = 'https://supabase.co';
-const SUPABASE_KEY = 'PASTE_YOUR_ANON_PUBLIC_KEY_HERE';
+const SUPABASE_URL = 'https://jclrfvpayjtpgoklurhh.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_u0LA_iIOtzJy1UayaHc2og_FoOYnSWj';
 const supabase = !SUPABASE_KEY.startsWith('PASTE_') ? createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 const TIME_CONTROLS = [
