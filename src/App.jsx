@@ -38,14 +38,18 @@ export default function App() {
   const [playerColor, setPlayerColor] = useState('w');
   const [opponentName, setOpponentName] = useState('Opponent');
   const [searchingQueue, setSearchingQueue] = useState(false);
+  const [queueCount, setQueueCount] = useState(0);
+  const [queueColor, setQueueColor] = useState('random');
   const [statusMsg, setStatusMsg] = useState('');
 
-  // Accounts & Friends
+  // Accounts, Friends & Notifications Inbox
   const [user, setUser] = useState(() => localStorage.getItem('chessnchess_user') || '');
   const [authInputUser, setAuthInputUser] = useState('');
   const [authInputPass, setAuthInputPass] = useState('');
-  const [showAccountModal, setShowAccountModal] = useState(false);
+  const [activeDrawer, setActiveDrawer] = useState('none'); // 'none' | 'account' | 'inbox' | 'settings'
   const [friends, setFriends] = useState([]);
+  const [incomingRequests, setIncomingRequests] = useState([]);
+  const [outgoingRequests, setOutgoingRequests] = useState([]);
   const [friendInput, setFriendInput] = useState('');
 
   // ELO & Game State
@@ -62,7 +66,6 @@ export default function App() {
   // Premoves & Settings
   const [premove, setPremove] = useState(null);
   const [selectedSq, setSelectedSq] = useState(null);
-  const [showSettings, setShowSettings] = useState(false);
   const [boardTheme, setBoardTheme] = useState('green');
   const [pieceStyle, setPieceStyle] = useState('neo');
   const [showHints, setShowHints] = useState(true);
@@ -90,6 +93,30 @@ export default function App() {
     if (user && supabase) loadAccountData(user);
   }, []);
 
+  // Live Queue Counter Poll
+  useEffect(() => {
+    if (!supabase) return;
+    const fetchQueueCount = async () => {
+      const { count } = await supabase.from('games').select('*', { count: 'exact', head: true }).eq('status', 'waiting');
+      setQueueCount(count || 0);
+    };
+    fetchQueueCount();
+    const timer = setInterval(fetchQueueCount, 4000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Live Friend Request Notifications Listener
+  useEffect(() => {
+    if (!user || !supabase) return;
+    const channel = supabase
+      .channel('friends-' + user)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'friends' }, () => {
+        loadAccountData(user);
+      })
+      .subscribe();
+    return () => supabase.removeChannel(channel);
+  }, [user]);
+
   async function loadAccountData(username) {
     if (!supabase) return;
     const { data: prof } = await supabase.from('profiles').select('*').eq('username', username).single();
@@ -97,8 +124,29 @@ export default function App() {
       setElo(prof.elo);
       localStorage.setItem('chessnchess_elo', String(prof.elo));
     }
-    const { data: fr } = await supabase.from('friends').select('friend_name').eq('user_name', username);
-    if (fr) setFriends(fr.map((f) => f.friend_name));
+
+    const { data: allRows } = await supabase
+      .from('friends')
+      .select('*')
+      .or('user_name.eq.' + username + ',friend_name.eq.' + username);
+
+    if (allRows) {
+      const acceptedList = [];
+      const incoming = [];
+      const outgoing = [];
+      allRows.forEach((r) => {
+        if (r.status === 'accepted') {
+          acceptedList.push(r.user_name === username ? r.friend_name : r.user_name);
+        } else if (r.friend_name === username && r.status === 'pending') {
+          incoming.push(r);
+        } else if (r.user_name === username && r.status === 'pending') {
+          outgoing.push(r);
+        }
+      });
+      setFriends(acceptedList);
+      setIncomingRequests(incoming);
+      setOutgoingRequests(outgoing);
+    }
   }
 
   async function handleAuth(isSignUp) {
@@ -119,25 +167,41 @@ export default function App() {
     setUser(cleanUser);
     localStorage.setItem('chessnchess_user', cleanUser);
     await loadAccountData(cleanUser);
-    setShowAccountModal(false);
+    setActiveDrawer('none');
     setStatusMsg('Logged in as ' + cleanUser);
   }
 
   function logout() {
     setUser('');
     setFriends([]);
+    setIncomingRequests([]);
+    setOutgoingRequests([]);
     localStorage.removeItem('chessnchess_user');
-    setShowAccountModal(false);
+    setActiveDrawer('none');
   }
 
-  async function addFriend() {
-    if (!user || !supabase) return alert('Log in first to add friends!');
+  async function sendFriendRequest() {
+    if (!user || !supabase) return alert('Sign in first to send friend requests!');
     const target = friendInput.trim();
     if (!target || target === user) return;
+    if (friends.includes(target)) return alert('Already friends with ' + target + '!');
+
     const { data: exists } = await supabase.from('profiles').select('username').eq('username', target).single();
-    if (!exists) return alert('Player "' + target + '" not found!');
-    await supabase.from('friends').insert([{ user_name: user, friend_name: target }]);
+    if (!exists) return alert('Player "' + target + '" does not exist!');
+
+    await supabase.from('friends').insert([{ user_name: user, friend_name: target, status: 'pending' }]);
     setFriendInput('');
+    loadAccountData(user);
+    setStatusMsg('Friend request sent to ' + target + '!');
+  }
+
+  async function respondToRequest(reqId, accept) {
+    if (!supabase) return;
+    if (accept) {
+      await supabase.from('friends').update({ status: 'accepted' }).eq('id', reqId);
+    } else {
+      await supabase.from('friends').delete().eq('id', reqId);
+    }
     loadAccountData(user);
   }
 
@@ -149,8 +213,9 @@ export default function App() {
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'games', filter: 'id=eq.' + roomId }, (p) => {
         if (p.new.status === 'active' && searchingQueue) {
           setSearchingQueue(false);
-          setOpponentName(p.new.black_name || 'Opponent');
-          setStatusMsg('Match found vs ' + (p.new.black_name || 'Opponent') + '!');
+          const opp = playerColor === 'w' ? p.new.black_name : p.new.white_name;
+          setOpponentName(opp || 'Opponent');
+          setStatusMsg('Matched vs ' + (opp || 'Opponent') + ' (' + (playerColor === 'w' ? 'White' : 'Black') + ')!');
         }
 
         const synced = new Chess();
@@ -178,7 +243,7 @@ export default function App() {
       })
       .subscribe();
     return () => supabase.removeChannel(channel);
-  }, [mode, roomId, timeControlId, searchingQueue]);
+  }, [mode, roomId, timeControlId, searchingQueue, playerColor]);
 
   // Countdown Clocks
   useEffect(() => {
@@ -190,70 +255,64 @@ export default function App() {
           return t - 1;
         });
       } else {
-        setBlackTime((t) => {
-          if (t <= 1) { finishGame('w', 'Black ran out of time! White wins.'); return 0; }
-          return t - 1;
-        });
-      }
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [timeControlId, isGameEnded, clockRunning]);
-
-  useEffect(() => {
-    if (!premove || isGameEnded) return;
-    const myTurn = mode === 'bot' ? 'w' : mode === 'online' ? playerColor : null;
-    if (myTurn && game.turn() === myTurn) {
-      const queued = premove;
-      setPremove(null);
-      attemptMove(queued.from, queued.to);
-    }
-  }, [game, premove, mode, playerColor, isGameEnded]);
-
-  useEffect(() => {
-    if (mode === 'bot' && game.turn() === 'b' && !isGameEnded) {
-      const timer = setTimeout(() => {
-        const copy = new Chess();
-        if (game.pgn()) copy.loadPgn(game.pgn());
-        else copy.load(game.fen());
-        const move = getBestBotMove(copy, botId);
-        if (move) {
-          copy.move(move);
-          const tc = TIME_CONTROLS.find((t) => t.id === timeControlId);
-          if (tc && tc.inc > 0) setBlackTime((t) => t + tc.inc);
-          setGame(copy);
-          if (copy.isGameOver()) handleNaturalGameOver(copy);
-        }
-      }, 300);
-      return () => clearTimeout(timer);
-    }
-  }, [game, mode, botId, isGameEnded, timeControlId]);
-
-  function handleNaturalGameOver(currentChess) {
-    if (currentChess.isCheckmate()) {
-      const winner = currentChess.turn() === 'w' ? 'b' : 'w';
-      const mySide = mode === 'bot' ? 'w' : playerColor;
-      const text = mode === 'local'
-        ? 'Checkmate! ' + (winner === 'w' ? 'White' : 'Black') + ' wins.'
-        : winner === mySide ? 'Checkmate! You won!' : 'Checkmate! You lost.';
-      finishGame(winner, text);
-    } else {
-      finishGame('draw', 'Game ended in a draw.');
-    }
-  }
-
-  async function finishGame(winner, reasonText) {
-    if (gameOverReason) return;
-    setGameOverReason(reasonText);
-    setClockRunning(false);
-    setPremove(null);
-    if (mode === 'local') return;
-
-    const mySide = mode === 'bot' ? 'w' : playerColor;
-    const score = winner === 'draw' ? 0.5 : winner === mySide ? 1 : 0;
-    const botObj = BOTS.find((b) => b.id === botId) || BOTS[2];
-    const oppElo = mode === 'bot' ? Number(botObj.elo) : 1200;
-
-    const currentSafeElo = getSafeInitialElo();const rawUpdated = calculateNewElo(currentSafeElo, oppElo, score);
+        setBlackTime((t) => {if (t <= 1) { finishGame('w', 'Black ran out of time! White wins.'); return 0; }
+return t - 1;
+});
+}
+}, 1000);
+return () => clearInterval(interval);
+}, [timeControlId, isGameEnded, clockRunning]);
+useEffect(() => {
+if (!premove || isGameEnded) return;
+const myTurn = mode === 'bot' ? 'w' : mode === 'online' ? playerColor : null;
+if (myTurn && game.turn() === myTurn) {
+const queued = premove;
+setPremove(null);
+attemptMove(queued.from, queued.to);
+}
+}, [game, premove, mode, playerColor, isGameEnded]);
+useEffect(() => {
+if (mode === 'bot' && game.turn() === 'b' && !isGameEnded) {
+const timer = setTimeout(() => {
+const copy = new Chess();
+if (game.pgn()) copy.loadPgn(game.pgn());
+else copy.load(game.fen());
+const move = getBestBotMove(copy, botId);
+if (move) {
+copy.move(move);
+const tc = TIME_CONTROLS.find((t) => t.id === timeControlId);
+if (tc && tc.inc > 0) setBlackTime((t) => t + tc.inc);
+setGame(copy);
+if (copy.isGameOver()) handleNaturalGameOver(copy);
+}
+}, 300);
+return () => clearTimeout(timer);
+}
+}, [game, mode, botId, isGameEnded, timeControlId]);
+function handleNaturalGameOver(currentChess) {
+if (currentChess.isCheckmate()) {
+const winner = currentChess.turn() === 'w' ? 'b' : 'w';
+const mySide = mode === 'bot' ? 'w' : playerColor;
+const text = mode === 'local'
+? 'Checkmate! ' + (winner === 'w' ? 'White' : 'Black') + ' wins.'
+: winner === mySide ? 'Checkmate! You won!' : 'Checkmate! You lost.';
+finishGame(winner, text);
+} else {
+finishGame('draw', 'Game ended in a draw.');
+}
+}
+async function finishGame(winner, reasonText) {
+if (gameOverReason) return;
+setGameOverReason(reasonText);
+setClockRunning(false);
+setPremove(null);
+if (mode === 'local') return;
+const mySide = mode === 'bot' ? 'w' : playerColor;
+const score = winner === 'draw' ? 0.5 : winner === mySide ? 1 : 0;
+const botObj = BOTS.find((b) => b.id === botId) || BOTS[2];
+const oppElo = mode === 'bot' ? Number(botObj.elo) : 1200;
+const currentSafeElo = getSafeInitialElo();
+const rawUpdated = calculateNewElo(currentSafeElo, oppElo, score);
 const clampedElo = Math.max(100, Math.min(3500, Number.isFinite(rawUpdated) ? rawUpdated : currentSafeElo));
 setEloChange(clampedElo - currentSafeElo);
 setElo(clampedElo);
@@ -265,33 +324,56 @@ await supabase.from('profiles').update({ elo: clampedElo }).eq('username', user)
 async function findRandomMatch() {
 if (!supabase) return alert('Add your Supabase key first!');
 setSearchingQueue(true);
-setStatusMsg('Looking for open ' + timeControlId + ' match...');
-// Look for an existing waiting room with the same time control
+setStatusMsg('Entering queue...');
 const { data: waitingRooms } = await supabase
 .from('games')
 .select('*')
 .eq('status', 'waiting')
-.eq('tc', timeControlId)
-.neq('white_name', myDisplayName)
-.limit(1);
-if (waitingRooms && waitingRooms.length > 0) {
-const room = waitingRooms[0];
-await supabase.from('games').update({ status: 'active', black_name: myDisplayName }).eq('id', room.id);
-setRoomId(room.id);
-setPlayerColor('b');
-setOpponentName(room.white_name || 'Opponent');
+.eq('tc', timeControlId);
+// Find a compatible room based on color preferences
+const compatible = (waitingRooms || []).find((r) => {
+const hostPref = r.preferred_color || 'random';
+if (queueColor === 'w' && hostPref === 'w') return false;
+if (queueColor === 'b' && hostPref === 'b') return false;
+return true;
+});
+if (compatible) {
+const hostPref = compatible.preferred_color || 'random';
+let myAssignedColor = 'b';
+if (queueColor === 'w') myAssignedColor = 'w';
+else if (queueColor === 'b') myAssignedColor = 'b';
+else if (hostPref === 'w') myAssignedColor = 'b';
+else if (hostPref === 'b') myAssignedColor = 'w';
+else myAssignedColor = Math.random() < 0.5 ? 'w' : 'b';
+const hostName = compatible.white_name || compatible.black_name || 'Opponent';
+const updatePayload = {
+status: 'active',
+white_name: myAssignedColor === 'w' ? myDisplayName : hostName,
+black_name: myAssignedColor === 'b' ? myDisplayName : hostName,
+};
+await supabase.from('games').update(updatePayload).eq('id', compatible.id);
+setRoomId(compatible.id);
+setPlayerColor(myAssignedColor);
+setOpponentName(hostName);
 setSearchingQueue(false);
 resetGame();
-setStatusMsg('Matched vs ' + (room.white_name || 'Opponent') + '! You are Black.');
+setStatusMsg('Matched vs ' + hostName + '! You are ' + (myAssignedColor === 'w' ? 'White' : 'Black') + '.');
 } else {
-// Create a waiting room in the queue
 const newId = 'Q-' + Math.random().toString(36).substring(2, 7).toUpperCase();
 const fresh = new Chess();
+const chosenSide = queueColor === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : queueColor;
 await supabase.from('games').insert([{
-id: newId, fen: fresh.fen(), turn: 'w', status: 'waiting', white_name: myDisplayName, tc: timeControlId
+id: newId,
+fen: fresh.fen(),
+turn: 'w',
+status: 'waiting',
+preferred_color: chosenSide,
+white_name: chosenSide === 'w' ? myDisplayName : '',
+black_name: chosenSide === 'b' ? myDisplayName : '',
+tc: timeControlId
 }]);
 setRoomId(newId);
-setPlayerColor('w');
+setPlayerColor(chosenSide);
 resetGame();
 }
 }
@@ -363,7 +445,7 @@ setReviewData(null);
 setWhiteTime(tc.base);
 setBlackTime(tc.base);
 setClockRunning(false);
-if (mode === 'online' && roomId && supabase) {
+if (mode === 'online' && roomId && supabase && !searchingQueue) {
 supabase.from('games').update({ fen: fresh.fen(), turn: 'w' }).eq('id', roomId);
 }
 }
@@ -426,6 +508,7 @@ const customPieces = getCustomPieces(pieceStyle);
 const oppLabel = mode === 'bot' ? currentBot.name + ' (' + currentBot.elo + ')' : opponentName;
 const topName = orientation === 'white' ? oppLabel : myDisplayName + ' (' + elo + ')';
 const bottomName = orientation === 'white' ? myDisplayName + ' (' + elo + ')' : oppLabel;
+const unreadCount = incomingRequests.length;
 return el('div', { style: styles.page },
 el('div', { style: styles.header },
 el('div', { style: styles.logo }, 'ChessNChess ', el('span', { style: styles.badge }, '100% Free • Open Queue')),
@@ -433,12 +516,46 @@ el('div', { style: styles.headerRight },
 el('div', { style: styles.eloPill }, 'Rating: ', el('strong', null, elo),
 eloChange !== null && el('span', { style: { color: eloChange >= 0 ? '#81b64c' : '#e05252', marginLeft: '6px' } }, '(' + (eloChange >= 0 ? '+' + eloChange : eloChange) + ')')
 ),
-el('div', { style: styles.iconBtn, onClick: () => setShowAccountModal(!showAccountModal) }, user ? user + ' (Friends)' : 'Sign In / Friends'),
-el('div', { style: styles.iconBtn, onClick: () => setShowSettings(!showSettings) }, 'Settings')
+el('div', {
+style: activeDrawer === 'inbox' ? styles.activeBtn : styles.iconBtn,
+onClick: () => setActiveDrawer(activeDrawer === 'inbox' ? 'none' : 'inbox')
+}, 'Inbox' + (unreadCount > 0 ? ' (' + unreadCount + ')' : '')),
+el('div', {
+style: activeDrawer === 'account' ? styles.activeBtn : styles.iconBtn,
+onClick: () => setActiveDrawer(activeDrawer === 'account' ? 'none' : 'account')
+}, user ? user : 'Sign In'),
+el('div', {
+style: activeDrawer === 'settings' ? styles.activeBtn : styles.iconBtn,
+onClick: () => setActiveDrawer(activeDrawer === 'settings' ? 'none' : 'settings')
+}, 'Settings')
 )
 ),
-// Account & Friends Drawer
-showAccountModal && el('div', { style: styles.settingsBar },
+// Notifications & Friend Requests Inbox Tab
+activeDrawer === 'inbox' && el('div', { style: styles.settingsBar },
+!user
+? el('div', { style: styles.label }, 'Sign in to receive friend requests and notifications!')
+: el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '100%', maxWidth: '650px' } },
+el('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+el('strong', null, 'Notifications & Friend Requests:'),
+el('input', { style: styles.input, placeholder: 'Send request to username...', value: friendInput, onChange: (e) => setFriendInput(e.target.value) }),
+el('div', { style: styles.activeBtn, onClick: sendFriendRequest }, 'Send Request')
+),
+incomingRequests.length === 0
+? el('div', { style: styles.label }, 'No new friend requests. Sent pending: ' + (outgoingRequests.map((r) => r.friend_name).join(', ') || 'None'))
+: incomingRequests.map((req) =>
+el('div', { key: req.id, style: styles.notifRow },
+el('span', null, 'Friend request from ', el('strong', null, req.user_name)),
+el('div', { style: { display: 'flex', gap: '6px' } },
+el('div', { style: styles.activeBtn, onClick: () => respondToRequest(req.id, true) }, 'Accept'),
+el('div', { style: styles.resignBtn, onClick: () => respondToRequest(req.id, false) }, 'Decline')
+)
+)
+),
+el('div', { style: styles.label }, 'Friends List (' + friends.length + '): ' + (friends.join(', ') || 'No friends added yet'))
+)
+),
+// Account Drawer
+activeDrawer === 'account' && el('div', { style: styles.settingsBar },
 !user
 ? el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' } },
 el('input', { style: styles.input, placeholder: 'Username', value: authInputUser, onChange: (e) => setAuthInputUser(e.target.value) }),
@@ -447,15 +564,13 @@ el('div', { style: styles.activeBtn, onClick: () => handleAuth(false) }, 'Log In
 el('div', { style: styles.secondaryBtn, onClick: () => handleAuth(true) }, 'Create Account')
 )
 : el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '14px', alignItems: 'center' } },
-el('strong', null, 'Friends (' + friends.length + '): ' + (friends.join(', ') || 'None yet')),
-el('input', { style: styles.input, placeholder: 'Add friend username', value: friendInput, onChange: (e) => setFriendInput(e.target.value) }),
-el('div', { style: styles.activeBtn, onClick: addFriend }, 'Add Friend'),
-el('div', { style: styles.secondaryBtn, onClick: createOnlineRoom }, 'Challenge Link'),
+el('span', null, 'Signed in as ', el('strong', null, user), ' • ELO: ', el('strong', null, elo)),
+el('div', { style: styles.secondaryBtn, onClick: createOnlineRoom }, 'Copy Friend Challenge Link'),
 el('div', { style: styles.resignBtn, onClick: logout }, 'Log Out')
 )
 ),
 // Board & Piece Settings Drawer
-showSettings && el('div', { style: styles.settingsBar },
+activeDrawer === 'settings' && el('div', { style: styles.settingsBar },
 el('div', { style: styles.settingItem }, el('span', null, 'Board:'),
 el('select', { style: styles.select, value: boardTheme, onChange: (e) => setBoardTheme(e.target.value) },
 Object.entries(BOARD_THEMES).map(([k, v]) => el('option', { key: k, value: k }, v.name))
@@ -488,8 +603,8 @@ el('div', { style: styles.playerBar }, el('span', null, bottomName), el('span', 
 ),
 el(Sidebar, {
 mode, setMode, botId, setBotId, timeControlId, setTimeControlId, timeControls: TIME_CONTROLS,
-roomId, playerColor, opponentName, searchingQueue, findRandomMatch, cancelQueue,
-createOnlineRoom, resetGame, gameOverReason, turn: game.turn(),
+roomId, playerColor, opponentName, searchingQueue, queueCount, queueColor, setQueueColor,
+findRandomMatch, cancelQueue, createOnlineRoom, resetGame, gameOverReason, turn: game.turn(),
 premove, statusMsg, setStatusMsg, reviewData, setReviewData, reviewIndex, setReviewIndex,
 history: game.history(), isGameEnded, finishGame, startGameReview, styles
 })
@@ -501,10 +616,12 @@ page: { minHeight: '100vh', backgroundColor: '#161512', color: '#f1f1f1' },
 header: { padding: '14px 28px', backgroundColor: '#211f1c', borderBottom: '1px solid #333', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' },
 logo: { fontSize: '21px', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '10px' },
 badge: { fontSize: '11px', backgroundColor: '#629924', color: '#fff', padding: '3px 9px', borderRadius: '20px', fontWeight: '600' },
+queueBadge: { fontSize: '11px', backgroundColor: '#2d6da3', color: '#fff', padding: '2px 8px', borderRadius: '12px', fontWeight: '700' },
 headerRight: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' },
 eloPill: { backgroundColor: '#2c2a27', padding: '7px 14px', borderRadius: '20px', fontSize: '14px', border: '1px solid #3e3b37' },
 iconBtn: { backgroundColor: '#363431', padding: '7px 14px', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '600', userSelect: 'none' },
-settingsBar: { backgroundColor: '#262421', padding: '12px 28px', borderBottom: '1px solid #333', display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'center', justifyContent: 'center' },
+settingsBar: { backgroundColor: '#262421', padding: '14px 28px', borderBottom: '1px solid #333', display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'center', justifyContent: 'center' },
+notifRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#1e1c1a', padding: '8px 12px', borderRadius: '8px', fontSize: '13px' },
 settingItem: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' },
 input: { padding: '7px 10px', borderRadius: '6px', backgroundColor: '#363431', color: '#fff', border: '1px solid #555', fontSize: '13px' },
 main: { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '28px', padding: '24px 16px', maxWidth: '1040px', margin: '0 auto' },
